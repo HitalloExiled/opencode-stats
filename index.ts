@@ -27,7 +27,7 @@ import type {
 
 import { StatsRpc } from "./src/gui/contract.js";
 import { createRpcHandlers } from "./src/rpc.js";
-import { statsRuntime } from "./src/runtime.js";
+import { statsRuntime, type StatsRuntime } from "./src/runtime.js";
 
 type Ctx = Plugin.Context;
 
@@ -40,6 +40,33 @@ function errorText(error: unknown): string {
  * hot reload keeps one queue and one switch across generations.
  */
 const runtime = statsRuntime();
+
+/**
+ * The server re-evaluates this entry on a hot reload but keeps the modules it
+ * imports cached, so `statsRuntime()` can hand back an object built by an
+ * earlier generation. The handlers and the teardown below degrade instead of
+ * throwing, but the stale modules only go away with a **service** restart —
+ * restarting the desktop app keeps the running process. Say it once while the
+ * symptom is fresh in the log.
+ */
+function warnIfStaleGeneration(value: StatsRuntime): void {
+  const missing = [
+    typeof value.capture?.providers === "function" ? undefined : "capture.providers",
+    typeof value.capture?.state === "function" ? undefined : "capture.state",
+    typeof value.spendStore?.touch === "function" ? undefined : "spendStore",
+    typeof value.scheduler?.stats === "function" ? undefined : "scheduler.stats",
+  ].filter((entry): entry is string => entry !== undefined);
+  if (missing.length === 0) return;
+  const globals = globalThis as { __opencodeStatsStaleGeneration__?: boolean };
+  if (globals.__opencodeStatsStaleGeneration__) return;
+  globals.__opencodeStatsStaleGeneration__ = true;
+  console.error(
+    `[stats] runtime from an earlier generation (missing ${missing.join(", ")}): ` +
+      "restart the opencode service, a desktop app restart keeps the cached modules",
+  );
+}
+
+warnIfStaleGeneration(runtime);
 
 /**
  * When each model request started, keyed by the request object the server hands
@@ -131,13 +158,24 @@ export default Plugin.define({
 
     return async () => {
       for (const registration of registrations) {
-        await registration.dispose().catch(() => undefined);
+        // A disposal from an older generation can throw synchronously; the rest
+        // of the teardown must still run.
+        try {
+          await registration.dispose();
+        } catch {
+          // Nothing to do: the server drops the registration anyway.
+        }
       }
       // Persist the samples taken since the last throttled write, so a reload
       // or a normal quit does not restart the curve. A hot reload can pair this
       // teardown with a runtime from an earlier version (the server keeps its
-      // imported modules cached), so never let the flush break the cleanup.
-      await runtime.spendStore?.flush().catch(() => undefined);
+      // imported modules cached): `?.` covers a runtime from before the store
+      // existed, and the `try` covers a store from before it had `flush`.
+      try {
+        await runtime.spendStore?.flush?.();
+      } catch {
+        // Never let the flush break the cleanup.
+      }
     };
   },
 });

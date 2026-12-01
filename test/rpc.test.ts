@@ -6,6 +6,7 @@ import { describe, expect, test } from "bun:test";
 
 import { createCaptureStore } from "../src/capture";
 import { createSpendCapture } from "../src/gateway";
+import type { GatewayView } from "../src/gui/contract";
 import { createObservability, type ObservabilityStorage } from "../src/observability";
 import type { CaptureInput } from "../src/prompt";
 import { createRpcHandlers } from "../src/rpc";
@@ -126,6 +127,28 @@ describe("stats RPC handlers", () => {
     // An unknown provider falls back to the top of the list instead of failing.
     const stale = await handlers.gateway({ providerID: "gone" });
     expect(stale.providerID).toBe("other");
+  });
+
+  test("gateway degrades instead of failing on a runtime from an earlier generation", async () => {
+    // The server keeps imported modules cached across a hot reload, so this
+    // handler can meet a capture built before `providers`/`series` existed.
+    type Gateway = (input: { providerID?: string }) => Promise<GatewayView>;
+    const previous = (value: unknown) =>
+      (createRpcHandlers(value as StatsRuntime) as unknown as { gateway: Gateway }).gateway;
+
+    // Generation without `providers`: the card's empty state, not an RPC error.
+    expect(await previous({ capture: {} })({})).toEqual({ providers: [] });
+
+    // Generation with `providers` but no sampled series: the total still works.
+    const older = {
+      capture: {
+        providers: () => ["insi"],
+        read: () => ({ spend: 2, limit: 100 }),
+      },
+    };
+    const view = await previous(older)({});
+    expect(view.providers).toEqual([{ providerID: "insi", spend: 2, limit: 100 }]);
+    expect(view.info).toEqual({ spend: 2, limit: 100, series: [] });
   });
 
   test("systemPrompt reports a missing capture", async () => {

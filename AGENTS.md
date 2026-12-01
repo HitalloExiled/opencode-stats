@@ -114,6 +114,17 @@ test/                    # bun:test das funções puras
   mantém o objeto antigo e a RPC nova chama métodos que ele não tem (ex.:
   `peek`). O runtime anterior é descartado e tem store/fila limpos ao trocar de
   versão.
+- **O bump só vale depois de reiniciar o serviço.** O hot reload reavalia o
+  entrypoint (`index.ts`), mas o servidor mantém os módulos importados
+  (`src/runtime.ts`, `src/gateway.ts`, `src/spend-store.ts`, `src/rpc.ts`) em
+  cache: `RUNTIME_VERSION` novo nunca é lido e `statsRuntime()` devolve o objeto
+  da geração anterior. Por isso as duas pontas degradam em vez de estourar —
+  `gateway` devolve `{ providers: [] }` quando o capture não tem `providers`, e
+  o teardown engole um `spendStore.flush` ausente — e o entrypoint loga
+  `[stats] runtime from an earlier generation (missing …)` uma vez por processo.
+  Ao mexer nesses módulos, reinicie `opencode-cli serve --service`: **reiniciar
+  o app desktop não reinicia esse processo** (`main.log` mostra `v2 CLI
+  background service ready { probed: true }`).
 - A RPC `opencode.stats/systemPrompt` recebe `{ sessionID, ifNoneMatch? }` e
   devolve `{ status: "missing" }`, `{ status: "unchanged", hash, capturedAt,
   requestCount }` ou `{ status: "capture", capture }`. `observability` devolve o

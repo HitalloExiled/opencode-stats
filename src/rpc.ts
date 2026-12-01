@@ -61,12 +61,29 @@ export function createRpcHandlers(runtime: StatsRuntime): RpcHandlers<typeof Sta
       return status(runtime);
     },
     gateway: async (input): Promise<GatewayView> => {
+      // A hot reload can pair this handler with a runtime built by an earlier
+      // generation, whose capture never had `providers` (the server keeps the
+      // imported modules cached). Degrade to the empty state the card already
+      // handles instead of failing the RPC.
+      const capture = runtime.capture;
+      if (typeof capture?.providers !== "function") return { providers: [] };
+      const read = (providerID: string) => {
+        const snapshot = capture.read(providerID);
+        if (!snapshot) return undefined;
+        // The sampled series only exists since the capture learned to keep one;
+        // an older snapshot still carries the total the card needs.
+        return {
+          spend: snapshot.spend,
+          limit: snapshot.limit,
+          series: Array.isArray(snapshot.series) ? snapshot.series : [],
+        };
+      };
       // The picker ranks by the key's own total, so the order is the gateway's
       // money, not a local estimate.
-      const providers = runtime.capture
+      const providers = capture
         .providers()
         .flatMap((providerID) => {
-          const snapshot = runtime.capture.read(providerID);
+          const snapshot = read(providerID);
           if (!snapshot) return [];
           return [{ providerID, spend: snapshot.spend, limit: snapshot.limit }];
         })
@@ -77,17 +94,9 @@ export function createRpcHandlers(runtime: StatsRuntime): RpcHandlers<typeof Sta
       const id = providers.some((entry) => entry.providerID === wanted)
         ? wanted!
         : providers[0]!.providerID;
-      const snapshot = runtime.capture.read(id);
-      if (!snapshot) return { providers };
-      return {
-        providers,
-        providerID: id,
-        info: {
-          spend: snapshot.spend,
-          limit: snapshot.limit,
-          series: snapshot.series,
-        },
-      };
+      const info = read(id);
+      if (!info) return { providers };
+      return { providers, providerID: id, info };
     },
   };
 }
