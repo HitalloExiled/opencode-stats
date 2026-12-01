@@ -90,52 +90,46 @@ symlink, instala as dependências e compila o bundle da GUI.
   além de passos/tokens por modelo.
 - **Custo e projeção**: card próprio depois de **Sessão**, no escopo da
   **máquina inteira** (não só da sessão aberta), com um **seletor de provider**
-  (um por vez; a lista vem do custo do intervalo). Um único campo manual,
-  **Última recarga**, ancora o ciclo: o eixo começa nela (limitado a 90 dias,
-  com aviso quando a recarga é mais antiga) e mede o custo acumulado dali até
-  agora; sem recarga, cai no marco legado de **Já gasto** ou no início da
-  janela. **Já gasto** é o **total gasto no ciclo** (no instante da recarga,
-  normalmente 0). Sem recarga e sem valor anterior o número digitado é o total
-  **agora** e entra como um degrau sobre a janela medida — não carimba um marco
-  novo em cima do save, que esconderia todo o histórico anterior. Com um marco
-  existente, editar **não** move o marco nem descarta o histórico — o valor
-  digitado é o total corrente, gravado como um degrau assinado no instante do
-  save, então o card pousa exatamente nele. Ajustes antigos gravados antes de o
-  degrau registrar o valor desenhado (`seen`) são descartados no próximo save:
-  o total final não muda (`spent + medido`), mas a curva deixa de mostrar os
-  degraus artificiais. Valores aceitam até **4 casas
-  decimais**. Todos os
-  campos editáveis (**Limite**, **Já gasto**, **Última recarga** e a **janela**)
-  ficam numa **modal `Configurar custo`**: digitar não grava nada, `Salvar`
-  valida tudo de uma vez (valor `12,50`/`12.50`/`R$`; data `dd/mm`,
-  `dd/mm/aaaa` ou ISO, sem data no futuro) e só então faz um **único write**; se
-  algum campo falhar, nada é persistido, a modal continua aberta e o foco vai
-  para o primeiro inválido. A data usa o `DateInput` do shared (`os-date`).
-  **Repus créditos** abre a mesma modal com a recarga preenchida com agora. O eixo X é
-  tempo: o primeiro checkpoint é **hoje**, depois um a cada **10 dias** e o
+  (um por vez; a lista vem do gasto capturado). O card é **só leitura** e o
+  dinheiro vem das **respostas do provider**: o total é o `spend` da chave e o
+  limite o `max_budget` — não existe campo manual de limite, "já gasto",
+  "última recarga", janela configurável nem chave do gateway, e o custo local
+  que a GUI calculava (`session.stats`) saiu do card: a curva é o gasto real da
+  chave, então KPI, curva, média e cruzamento falam do mesmo dinheiro. Sem
+  nenhuma leitura ainda o card mostra um estado vazio curto e nada para
+  configurar.
+  A curva é **exatamente a série capturada** (nada somado nem subtraído), então
+  a ponta coincide com o total, mesmo com outro cliente na mesma chave. O eixo
+  X é tempo: o primeiro checkpoint é **hoje**, depois um a cada **10 dias** e o
   último é a **data do hit** (o cruzamento do limite), em destaque mesmo quando
   cai na projeção; cada um tem um guia vertical tracejado no plot e, em colisão,
-  o hit vence hoje. O eixo Y é **% do limite** quando há limite
-  positivo (0/50/100/150, com a linha de 100%) ou **USD acumulado** quando não
-  há. A **projeção** parte de hoje com inclinação igual ao **custo médio diário
-  medido** desde o início do eixo (piso de 1 dia) — edições externas não inflam
-  a média — e vai até o **cruzamento do limite** (+3 dias, teto de 90) ou, sem
-  cruzamento, até hoje + 30 dias. O rodapé mostra a **média %/dia**, a legenda
-  Uso/Forecast/Limite e o resumo dos valores configurados, com as ações
-  **Configurar** e **Repus créditos**. O SVG é redesenhado na largura medida do
-  card (sem esticar) e acompanha o redimensionamento da janela. Os dados vêm de
-  `session.stats` em **fatias do eixo** (dia local, ou do início do ciclo até
-  agora), sem `project`, o que agrega a máquina — nunca do banco do app; fatias
-  passadas ficam em cache e a que toca hoje expira em ~30 s. Inclui subagentes.
-  Opcionalmente o card lê o **gasto real da chave** no gateway do provider
-  (LiteLLM `GET /key/info`, base URL de `settings.baseURL` do provider): a chave
-  é digitada na modal (campo senha), fica **no servidor do plugin** e nunca volta
-  para a GUI; em branco mantém a atual e **Remover chave** limpa. Com o gateway
-  conectado, o total vem de `spend − base` (a base é o spend capturado no
-  **Repus créditos**) e o limite de `max_budget − base`, reiniciando sozinho
-  quando `budget_reset_at` muda; **Já gasto** fica desabilitado e a média/
-  projeção continuam sobre o custo medido. Sem chave, nada muda; uma falha do
-  gateway cai no modo manual com um aviso discreto.
+  o hit vence hoje. O eixo Y é **% do limite** quando há limite positivo
+  (0/50/100/150, com a linha de 100%) ou **USD acumulado** quando não há. A
+  **projeção** parte de hoje com inclinação igual à **média diária medida**
+  entre os próprios pontos (o trecho medido tem piso de 1 hora, para uma série
+  recém-nascida não projetar zero; com menos de dois pontos não há projeção) e vai até o **cruzamento do limite** (+3 dias, teto de 90) ou, sem
+  cruzamento, até hoje + 30 dias. O resumo (`saldo acaba em ~data`, `não acaba
+  no horizonte`, `limite já atingido`, `sem limite`) fica no topo, junto do
+  custo atual; o rodapé mostra a **média %/dia** e a legenda
+  Uso/Forecast/Limite. O SVG é redesenhado na largura medida do card (sem
+  esticar) e acompanha o redimensionamento da janela. O eixo começa no primeiro
+  ponto da série (limitado a 90 dias atrás), então não há janela fixa.
+  O **gasto real da chave** vem das **respostas do modelo**: o servidor lê
+  `x-litellm-key-spend` (total da chave) e `x-litellm-key-max-budget` no hook
+  `http.response` e guarda o **último valor e uma série amostrada** por provider
+  (`0.0` de cache miss e o par não-streaming com `x-litellm-response-cost` são
+  ignorados). O `http.request` carimba o início de cada request, então uma
+  resposta atrasada de uma sessão anterior não sobrescreve a mais nova — nem
+  quando traz um número maior, como a leitura tirada antes de o budget
+  reiniciar. A série é limitada a 480 pontos por provider: leituras próximas
+  caem no mesmo ponto e, ao encher, a resolução cai pela metade; um reset de
+  budget (queda acima de 50%) começa série nova. Ela é gravada no `ctx.storage`
+  do plugin (chave `spend`) sem reescrever o JSON a cada resposta: a primeira
+  leitura grava na hora, depois no máximo uma vez a cada 5 min, sempre que o
+  snapshot mudou, e o teardown faz um flush final. O card sobrevive a um
+  restart; um crash perde no máximo os últimos ~5 min de pontos. Não há rota de
+  management: a chave da insi só permite `llm_api_routes`, e `/key/info`
+  responderia 403.
 
 O tok/s usa a mesma fórmula do rodapé do TUI: `(output + reasoning) /
 (streamed - created)` por passo, agregado antes de dividir. O tempo de
@@ -185,7 +179,10 @@ O plugin tem duas partes:
 
 - **Servidor** (`index.ts`): registra os hooks `session.context` (passos normais)
   e `session.compaction` (request de sumarização da compactação, que usa um hook
-  próprio) e captura o array `system` montado para o request. A segunda parte
+  próprio) e captura o array `system` montado para o request; registra também
+  `session.http.request` (carimba o início de cada request para ordenar as
+  respostas) e `session.http.response`, que só lê dois cabeçalhos do gateway para
+  a captura de spend e agenda a gravação throttled da série. A segunda parte
   normalmente carrega
   `metadata.experimental.instructions`, com uma entrada `{ key, text }` por
   fonte; os plugins `notes`, `memory` e `plans` acrescentam partes extras
@@ -196,9 +193,12 @@ O plugin tem duas partes:
   coalescência, lag e tempo de processamento. A última captura de cada sessão
   fica em memória (hash, agente, modelo, `capturedAt` e contador de requests) e
   é servida pela RPC `systemPrompt`, que aceita `ifNoneMatch` para não reenviar
-  o payload quando o hash não mudou. A mesma RPC serve o **gateway do custo**
-  (`gateway`/`setGatewayKey`/`clearGatewayKey`): o servidor detém a chave em
-  `ctx.storage` e consulta `GET {baseURL}/key/info`, devolvendo só o spend.
+  o payload quando o hash não mudou. A RPC `gateway({ providerID? })` devolve o
+  spend que os cabeçalhos das respostas do provider já carregaram
+  (`x-litellm-key-spend`/`x-litellm-key-max-budget`, lidos no
+  `http.response`): `{ providers, providerID, info }`, com `info = { spend,
+  limit, series }`, ou `{ providers: [] }` sem nenhuma resposta ainda. Não
+  existe chave configurável nem rota de management.
 - **GUI** (`src/gui.tsx`): calcula métricas e histórico a partir de
   `session.server.data` e desenha o gauge/gráfico em SVG, sem biblioteca de
   charts. As métricas usam **dois recortes**:
@@ -223,9 +223,11 @@ mas não limpa o store; apenas desligar a observabilidade limpa.
 ## Dados e privacidade
 
 - Nenhum banco novo, nenhum arquivo no repositório.
-- A única coisa persistida é o booleano da observabilidade no `ctx.storage` do
-  plugin (chave `observability`), o mesmo mecanismo usado pelo `plans` para o
-  locale. As capturas e as séries continuam só em memória.
+- O que persiste no `ctx.storage` do plugin (o mesmo mecanismo usado pelo
+  `plans` para o locale) são só duas chaves: o booleano da observabilidade
+  (`observability`) e a série de gasto da chave (`spend`, até 480 pontos por
+  provider, com escrita no máximo a cada 5 min e flush no teardown). As capturas
+  de prompt continuam só em memória.
 - A captura do prompt fica só no processo do servidor, em um store global ao
   processo (sobrevive ao hot reload do plugin), e é perdida ao reiniciar; o
   próximo request recaptura.
@@ -272,7 +274,7 @@ mas não limpa o store; apenas desligar a observabilidade limpa.
 ## Estrutura
 
 ```text
-index.ts                 # servidor: hook de contexto + RPC
+index.ts                 # servidor: hooks de contexto/resposta + RPC
 src/
   capture.ts             # store em memória + dedupe/LRU
   prompt.ts              # classificação do system prompt (puro)
@@ -285,6 +287,7 @@ src/
   cost.ts                # janela de dias, série acumulada, projeção, corte (puro)
   format.ts              # duração, tokens, taxa, bytes
   gateway.ts             # gasto da chave no gateway LiteLLM (só servidor)
+  spend-store.ts         # persistência throttled da série no ctx.storage
   gui.tsx                # entrada ./gui-experimental
   gui/
     contract.ts          # RPC compartilhada
@@ -295,9 +298,8 @@ src/
     gauge.tsx            # gauge SVG
     chart.tsx            # gráfico de linha SVG
     context-chart.tsx    # crescimento do contexto + checkpoints
-    cost-chart.tsx       # custo por provider + projeção + limite
-    cost-source.ts       # custo por fatia/provider via session.stats + cache
-    cost-settings.ts     # limite, já gasto e janela persistidos (global)
+    cost-chart.tsx       # série real da chave + projeção + limite
+    cost-settings.ts     # provider selecionado persistido (global)
     header.tsx           # faixa do cabeçalho
     i18n.ts              # PT-BR + EN-US (fallback EN-US)
 test/                    # bun test das funções puras

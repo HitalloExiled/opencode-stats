@@ -66,31 +66,7 @@
   }
 }
 
-/* Configured values as a read-only recap, with the two actions on the same row. */
-.stats-cost-fields {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  min-width: 0;
-}
-
-.stats-cost-field-value {
-  color: var(--v2-text-text-faint, #6e6e6e);
-  font-size: 9.5px;
-  line-height: 1.4;
-  font-variant-numeric: tabular-nums;
-  min-width: 0;
-}
-
-.stats-cost-actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-shrink: 0;
-  margin-left: auto;
-}
-
+/* The empty state is a plain warning note; nothing to configure here. */
 .stats-note.is-warn {
   color: var(--v2-state-fg-warning);
 }

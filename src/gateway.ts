@@ -1,90 +1,286 @@
 /**
- * LiteLLM gateway spend.
+ * Gateway key spend, as the provider's own responses report it.
  *
- * The cost card can read the key's real spend from the gateway that serves the
- * provider (`GET {baseURL}/key/info`) instead of relying only on the manual
- * "already spent" field. The key is typed in the config modal and stored on the
- * **server** under this plugin's storage; it is used only by the fetch here and
- * never returns to the window (the RPC carries spend, not credentials).
+ * The cost card needs the key's real total. The management route
+ * (`GET {baseURL}/key/info`) is not an option: the key may carry
+ * `allowed_routes: ["llm_api_routes"]`, which answers 403 for every management
+ * call. LiteLLM therefore stamps the spend on every completion
+ * (`x-litellm-key-spend`) together with the key's budget
+ * (`x-litellm-key-max-budget`), and the server keeps the readings per provider
+ * in memory from the `http.response` hook.
  *
- * The endpoint is LiteLLM-shaped: `info.spend` (USD), `info.max_budget` (null
- * when unlimited), `info.budget_duration` and `info.budget_reset_at`. The base
- * URL comes from the provider's own settings (`settings.baseURL`), so the panel
- * follows whatever provider the user selected.
+ * Besides the last reading, the capture keeps a **sample series** per provider:
+ * the card's curve is the key's own spend over time, not a local price estimate.
+ * A budget reset (a drop larger than half) starts a new series.
  *
- * Everything is injectable (storage, provider lookup, fetch, clock) so the
- * parsing, the cache and the save rules are testable without a gateway.
+ * There is no key to configure: without a response there is no data, and the
+ * card shows an empty state. The capture itself is in memory; `src/spend-store`
+ * takes `state()` snapshots to storage so a restart keeps the curve.
+ *
+ * Everything here is pure and injectable (clock), so the header parsing, the
+ * sampling rules and the ordering rules are testable without a gateway.
  */
 
-import type { Schema } from "effect";
-
-import type { GatewayInfo, GatewayKeySave } from "./gui/contract.js";
-
-const KEY_PREFIX = "gateway.key.";
-const DEFAULT_TIMEOUT_MS = 10_000;
-const DEFAULT_CACHE_MS = 30_000;
-
-/** The slice of the plugin storage the gateway needs. */
-export type GatewayStorage = {
-  get(key: string): Promise<Schema.Json | undefined>;
-  set(key: string, value: Schema.Json): Promise<void>;
-  remove(key: string): Promise<void>;
+/** The response headers a gateway reports its key on. */
+export type SpendHeaders = {
+  get(name: string): string | null;
 };
 
-/** `ctx.provider`: the HTTP provider lookup of the server. */
-export type GatewayProviders = {
-  get(input: {
-    providerID: string;
-    location?: { directory?: string };
-  }): Promise<unknown>;
+/** One reading of the key's total. */
+export type SpendPoint = {
+  /** Clock of the reading, epoch milliseconds. */
+  at: number;
+  /** USD spent by the key at that instant. */
+  spend: number;
 };
 
-/** The response slice the gateway reads from `fetch`. */
-export type GatewayFetchResponse = {
-  ok: boolean;
-  status: number;
-  json(): Promise<unknown>;
-  /** Error bodies are read as text first so a non-JSON page still has a hint. */
-  text?(): Promise<string>;
+/** The key spend a provider's own response carried. */
+/** Everything the capture keeps for one provider, for persistence. */
+export type SpendState = SpendSnapshot & {
+  /** Smallest distance between two kept readings; 0 while the series is short. */
+  minGap: number;
 };
 
-export type GatewayFetch = (
-  url: string,
-  init: { headers: Record<string, string>; signal?: AbortSignal },
-) => Promise<GatewayFetchResponse>;
-
-export type GatewayQueryOptions = {
-  /** Ignore the cache (used right after a key change). */
-  fresh?: boolean;
+export type SpendSnapshot = {
+  /** USD spent by the key, as the gateway counts it. */
+  spend: number;
+  /** The key's budget in USD, when the response carried it; `null` otherwise. */
+  limit: number | null;
+  /** Clock of the last reading. */
+  at: number;
+  /** Readings since the process started, oldest first. */
+  series: SpendPoint[];
 };
 
-export type Gateway = {
-  query(providerID: string, options?: GatewayQueryOptions): Promise<GatewayInfo>;
-  setKey(providerID: string, key: string): Promise<GatewayKeySave>;
-  clearKey(providerID: string): Promise<GatewayInfo>;
+/**
+ * The last spend a provider's model responses reported, plus its history.
+ *
+ * The capture is in memory: a fresh response refreshes it, and a restart simply
+ * empties it until the next request.
+ *
+ * Two shapes of the same header are ignored: a `0.0` (the proxy's key cache
+ * missed and it reports the default instead of the total) and a value that is
+ * exactly `x-litellm-response-cost` (the non-streaming path repeats the call's
+ * own cost under the key name). Streaming — what OpenCode uses — reports the
+ * key total, a little behind the call it closes.
+ *
+ * Sessions overlay, so responses finish in any order. `startedAt` is the
+ * monotonic instant the request was sent (the server stamps it in
+ * `http.request`): a record from an earlier request is dropped even when it
+ * carries a higher number, which is what keeps a pre-reset reading from coming
+ * back after the budget window restarted. Without the stamp, only the value
+ * rules below apply.
+ *
+ * The series is bounded: once it fills, every other point is dropped and the
+ * minimum gap between readings doubles, so an old history keeps its shape
+ * instead of growing without limit.
+ */
+export type SpendCapture = {
+  record(providerID: string, headers: SpendHeaders, startedAt?: number): void;
+  read(providerID: string): SpendSnapshot | undefined;
+  /** Providers with a reading, in the order they first answered. */
+  providers(): string[];
+  /** The full entry, `minGap` included; `hydrate` takes it back. */
+  state(providerID: string): SpendState | undefined;
+  /**
+   * Restores an entry read from storage. The value rules are skipped: the data
+   * is this capture's own, and a stale total is corrected by the next response.
+   */
+  hydrate(providerID: string, state: SpendState): void;
+  clear(providerID?: string): void;
 };
 
-export type GatewayOptions = {
-  storage: GatewayStorage;
-  providers: GatewayProviders;
-  fetch?: GatewayFetch;
-  now?: () => number;
-  timeoutMs?: number;
-  cacheMs?: number;
-  /** Location sent with the provider lookup. */
-  directory?: string;
-};
+/** Ceiling for one provider's series; past it, the resolution halves. */
+export const SPEND_SERIES_MAX = 480;
 
-/** What one `/key/info` answer carries. */
-export type GatewaySpend = {
+/** First gap applied when the series overflows. */
+const SERIES_MIN_GAP_MS = 60_000;
+
+/** One provider's capture: the last reading, its history and the fence. */
+type SpendEntry = {
   spend: number;
   limit: number | null;
-  resetsAt: number | null;
-  duration: string | null;
+  at: number;
+  points: SpendPoint[];
+  /** Smallest distance between two kept readings, 0 while the series is short. */
+  minGap: number;
+  /** Monotonic request start, when the caller knew it. */
+  startedAt: number | undefined;
 };
 
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+export function createSpendCapture(
+  options: { now?: () => number } = {},
+): SpendCapture {
+  const clock = options.now ?? Date.now;
+  const entries = new Map<string, SpendEntry>();
+  return {
+    record(providerID, headers, startedAt) {
+      const id = providerID.trim();
+      if (id === "") return;
+      const previous = entries.get(id);
+      // Responses can land out of order. A record whose request started before
+      // the accepted one belongs to an older key total, even when the number is
+      // higher (the reading taken before a budget reset), so it never wins.
+      if (
+        previous?.startedAt !== undefined &&
+        startedAt !== undefined &&
+        startedAt < previous.startedAt
+      ) {
+        return;
+      }
+      const spend = headerAmount(headers, "x-litellm-key-spend");
+      // `0.0` is the proxy's cache-miss default: with no snapshot it would read
+      // as a fresh start and, worse, wipe a real total from the same process.
+      if (spend === undefined || spend === 0) return;
+      // Non-streaming answers carry the call's cost in both headers; that pair
+      // says nothing about the key total (a $0.0002 call would look like a
+      // reset), so it is skipped. Streaming has no `x-litellm-response-cost`.
+      const callCost = headerAmount(headers, "x-litellm-response-cost");
+      if (callCost !== undefined && callCost === spend) return;
+      // A response that omits the budget says nothing about it, so the last
+      // known value stays; an explicit `0` means the key has no budget.
+      const budget = headerAmount(headers, "x-litellm-key-max-budget");
+      const limit = budget === undefined ? (previous?.limit ?? null) : formatLimit(budget);
+      // Keep the highest value of the period; only a reset-sized drop (the
+      // key's spend falling by more than half) replaces it.
+      if (
+        previous &&
+        spend < previous.spend &&
+        spend * 2 >= previous.spend
+      ) {
+        return;
+      }
+      const at = clock();
+      const reset = previous !== undefined && spend * 2 < previous.spend;
+      // A reset opens a new budget window: the old curve belongs to the total
+      // the gateway just dropped.
+      const entry: SpendEntry = reset
+        ? { spend, limit, at, points: [], minGap: 0, startedAt: undefined }
+        : {
+            spend,
+            limit,
+            at,
+            points: previous?.points ?? [],
+            minGap: previous?.minGap ?? 0,
+            startedAt: undefined,
+          };
+      pushPoint(entry, { at, spend });
+      entries.set(id, {
+        ...entry,
+        // Keep the fence when this record had no stamp: a future stamped record
+        // is still compared against the last known request start.
+        startedAt: startedAt ?? previous?.startedAt,
+      });
+    },
+    read(providerID) {
+      const entry = entries.get(providerID);
+      if (!entry) return undefined;
+      return {
+        spend: entry.spend,
+        limit: entry.limit,
+        at: entry.at,
+        series: [...entry.points],
+      };
+    },
+    providers() {
+      return [...entries.keys()];
+    },
+    state(providerID) {
+      const entry = entries.get(providerID);
+      if (!entry) return undefined;
+      return {
+        spend: entry.spend,
+        limit: entry.limit,
+        at: entry.at,
+        series: [...entry.points],
+        minGap: entry.minGap,
+      };
+    },
+    hydrate(providerID, state) {
+      const id = providerID.trim();
+      if (id === "") return;
+      // Hydration races the response hook; a reading that already arrived is
+      // this process's own and outranks what was last written to disk.
+      if (entries.has(id)) return;
+      const spend = clean(state.spend);
+      const at = clean(state.at);
+      if (spend === undefined || at === undefined) return;
+      const points = (Array.isArray(state.series) ? state.series : [])
+        .flatMap((point) => {
+          const pointAt = clean(point.at);
+          const pointSpend = clean(point.spend);
+          return pointAt === undefined || pointSpend === undefined
+            ? []
+            : [{ at: pointAt, spend: pointSpend }];
+        })
+        .sort((a, b) => a.at - b.at)
+        .slice(-SPEND_SERIES_MAX);
+      if (points.length === 0) points.push({ at, spend });
+      entries.set(id, {
+        spend,
+        limit: clean(state.limit ?? undefined) ?? null,
+        at,
+        points,
+        minGap: clean(state.minGap) ?? 0,
+        startedAt: undefined,
+      });
+    },
+    clear(providerID) {
+      if (providerID === undefined) entries.clear();
+      else entries.delete(providerID);
+    },
+  };
+}
+
+/** A usable non-negative number, or `undefined`. */
+function clean(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0
+    ? value
+    : undefined;
+}
+
+/** The positive budget of a response, or `null` when it has none. */
+function formatLimit(budget: number | undefined): number | null {
+  return budget !== undefined && budget > 0 ? budget : null;
+}
+
+/**
+ * Appends a reading to the provider's series.
+ *
+ * Two readings inside the current gap are the same slot: the newest wins (the
+ * counter only grows). A full series halves its resolution — every other point
+ * goes, the newest always stays and the gap doubles — so months of readings
+ * still fit in a fixed budget of points.
+ */
+function pushPoint(entry: SpendEntry, point: SpendPoint): void {
+  const points = entry.points;
+  const last = points[points.length - 1];
+  if (last && (point.at === last.at || point.at - last.at <= entry.minGap)) {
+    points[points.length - 1] = point;
+    return;
+  }
+  points.push(point);
+  if (points.length <= SPEND_SERIES_MAX) return;
+  const kept: SpendPoint[] = [];
+  for (let index = 0; index < points.length; index += 2) kept.push(points[index]!);
+  if (kept[kept.length - 1] !== points[points.length - 1]) {
+    kept.push(points[points.length - 1]!);
+  }
+  points.length = 0;
+  points.push(...kept);
+  entry.minGap = Math.max(SERIES_MIN_GAP_MS, entry.minGap * 2);
+}
+
+/** A non-negative number from one response header, or `undefined`. */
+function headerAmount(headers: SpendHeaders, name: string): number | undefined {
+  let raw: string | null;
+  try {
+    raw = headers.get(name);
+  } catch {
+    return undefined;
+  }
+  const value = asNumber(raw);
+  return value !== undefined && value >= 0 ? value : undefined;
 }
 
 function asNumber(value: unknown): number | undefined {
@@ -94,342 +290,4 @@ function asNumber(value: unknown): number | undefined {
     if (Number.isFinite(parsed)) return parsed;
   }
   return undefined;
-}
-
-/** Epoch milliseconds from a number (seconds or ms) or an ISO string. */
-function asTimestamp(value: unknown): number | null {
-  if (value === null || value === undefined) return null;
-  if (typeof value === "number" && Number.isFinite(value)) {
-    // LiteLLM sometimes exposes seconds; anything past 2001 is already ms.
-    return value > 0 && value < 1e12 ? Math.round(value * 1000) : value;
-  }
-  if (typeof value === "string" && value.trim() !== "") {
-    const parsed = Date.parse(value);
-    return Number.isFinite(parsed) ? parsed : null;
-  }
-  return null;
-}
-
-/** Reads the provider's `settings.baseURL`, without the trailing slash. */
-export function gatewayBaseURL(result: unknown): string | undefined {
-  if (!result || typeof result !== "object") return undefined;
-  const data = (result as { data?: unknown }).data;
-  if (!data || typeof data !== "object") return undefined;
-  const settings = (data as { settings?: unknown }).settings;
-  if (!settings || typeof settings !== "object") return undefined;
-  const raw = (settings as Record<string, unknown>).baseURL;
-  if (typeof raw !== "string") return undefined;
-  const trimmed = raw.trim();
-  if (trimmed === "") return undefined;
-  return trimmed.replace(/\/+$/, "");
-}
-
-/** Normalizes a `/key/info` payload; `undefined` when it is not that shape. */
-export function parseGatewayPayload(payload: unknown): GatewaySpend | undefined {
-  if (!payload || typeof payload !== "object") return undefined;
-  const info = (payload as { info?: unknown }).info;
-  if (!info || typeof info !== "object") return undefined;
-  const record = info as Record<string, unknown>;
-  const spend = asNumber(record.spend);
-  if (spend === undefined || spend < 0) return undefined;
-  const budget = record.max_budget;
-  const limit =
-    budget === null || budget === undefined ? null : (asNumber(budget) ?? null);
-  const duration =
-    typeof record.budget_duration === "string" && record.budget_duration.trim() !== ""
-      ? record.budget_duration.trim()
-      : null;
-  return { spend, limit, resetsAt: asTimestamp(record.budget_reset_at), duration };
-}
-
-type Probe =
-  | { kind: "ok"; data: GatewaySpend }
-  | { kind: "invalid"; message: string }
-  | { kind: "error"; message: string; routeBlocked?: boolean };
-
-/** Longest gateway detail kept in a message: enough to diagnose, short to show. */
-const MAX_DETAIL = 200;
-
-const truncate = (text: string): string => {
-  const clean = text.replace(/\s+/g, " ").trim();
-  return clean.length > MAX_DETAIL ? `${clean.slice(0, MAX_DETAIL - 1)}…` : clean;
-};
-
-/** A readable detail out of a gateway error body (JSON `detail` or plain text). */
-export function gatewayErrorDetail(body: unknown): string | undefined {
-  if (typeof body === "string") {
-    const text = body.trim();
-    return text === "" ? undefined : truncate(text);
-  }
-  if (!body || typeof body !== "object") return undefined;
-  const record = body as Record<string, unknown>;
-  for (const key of ["detail", "message", "error", "error_message"]) {
-    const value = record[key];
-    if (typeof value === "string" && value.trim() !== "") return truncate(value);
-  }
-  return undefined;
-}
-
-/**
- * LiteLLM answers 403 when a virtual key is valid but its `allowed_routes` does
- * not include the management route. That is not a bad key: the chat calls still
- * work, so the card must warn instead of asking for the key again.
- */
-export function isRouteBlocked(detail: string | undefined): boolean {
-  if (!detail) return false;
-  return /allowed_routes|not allowed to call (?:this|the) route|route .*not (?:allowed|permitted)|not permitted to call/i.test(
-    detail,
-  );
-}
-
-/** Reads the body of a 401/403 without letting a bad body hide the status. */
-async function readErrorDetail(
-  response: GatewayFetchResponse,
-): Promise<string | undefined> {
-  const text =
-    typeof response.text === "function"
-      ? await response.text().catch(() => "")
-      : "";
-  if (text.trim() !== "") {
-    try {
-      return gatewayErrorDetail(JSON.parse(text)) ?? gatewayErrorDetail(text);
-    } catch {
-      return gatewayErrorDetail(text);
-    }
-  }
-  // Test doubles (and a few gateways) only expose `json`.
-  try {
-    return gatewayErrorDetail(await response.json());
-  } catch {
-    return undefined;
-  }
-}
-
-async function probe(
-  fetchImpl: GatewayFetch,
-  baseURL: string,
-  key: string,
-  timeoutMs: number,
-): Promise<Probe> {
-  let signal: AbortSignal | undefined;
-  try {
-    signal =
-      typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
-        ? AbortSignal.timeout(timeoutMs)
-        : undefined;
-  } catch {
-    signal = undefined;
-  }
-
-  try {
-    const response = await fetchImpl(`${baseURL}/key/info`, {
-      headers: { Authorization: `Bearer ${key}`, Accept: "application/json" },
-      ...(signal ? { signal } : {}),
-    });
-    if (response.status === 401 || response.status === 403) {
-      const detail = await readErrorDetail(response);
-      // A valid key blocked from `/key/info` is an unavailable gateway, not a
-      // rejected key: storing it still lets the gateway spend be read later.
-      if (isRouteBlocked(detail)) {
-        return { kind: "error", message: detail!, routeBlocked: true };
-      }
-      return { kind: "invalid", message: detail ?? `HTTP ${response.status}` };
-    }
-    if (!response.ok) {
-      return { kind: "error", message: `HTTP ${response.status}` };
-    }
-    let payload: unknown;
-    try {
-      payload = await response.json();
-    } catch {
-      return { kind: "error", message: "Invalid JSON from the gateway." };
-    }
-    const data = parseGatewayPayload(payload);
-    if (!data) return { kind: "error", message: "Unexpected gateway payload." };
-    return { kind: "ok", data };
-  } catch (cause) {
-    return { kind: "error", message: messageOf(cause) };
-  }
-}
-
-const defaultFetch: GatewayFetch = (url, init) =>
-  (globalThis.fetch as unknown as GatewayFetch)(url, init);
-
-export function createGateway(options: GatewayOptions): Gateway {
-  const clock = options.now ?? Date.now;
-  const cacheMs = options.cacheMs ?? DEFAULT_CACHE_MS;
-  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-  const fetchImpl = options.fetch ?? defaultFetch;
-
-  const cache = new Map<string, { at: number; info: GatewayInfo }>();
-  const inflight = new Map<string, Promise<GatewayInfo>>();
-  /**
-   * A key change bumps the provider's generation, so a fetch that started with
-   * the previous key cannot write its answer back into the cache.
-   */
-  const generation = new Map<string, number>();
-
-  const storageKey = (providerID: string): string => `${KEY_PREFIX}${providerID}`;
-  const bump = (providerID: string): void => {
-    generation.set(providerID, (generation.get(providerID) ?? 0) + 1);
-  };
-
-  async function storedKey(providerID: string): Promise<string | undefined> {
-    try {
-      const raw = await options.storage.get(storageKey(providerID));
-      return typeof raw === "string" && raw.trim() !== "" ? raw.trim() : undefined;
-    } catch {
-      return undefined;
-    }
-  }
-
-  async function baseURL(providerID: string): Promise<string | undefined> {
-    try {
-      const result = await options.providers.get({
-        providerID,
-        ...(options.directory ? { location: { directory: options.directory } } : {}),
-      });
-      return gatewayBaseURL(result);
-    } catch {
-      return undefined;
-    }
-  }
-
-  async function load(providerID: string): Promise<GatewayInfo> {
-    const key = await storedKey(providerID);
-    if (!key) return { status: "missingKey", hasKey: false };
-    const base = await baseURL(providerID);
-    if (!base) {
-      return {
-        status: "error",
-        hasKey: true,
-        message: "This provider has no base URL.",
-      };
-    }
-    const result = await probe(fetchImpl, base, key, timeoutMs);
-    if (result.kind === "ok") {
-      return { status: "ok", hasKey: true, ...result.data };
-    }
-    return {
-      status: "error",
-      hasKey: true,
-      ...(result.kind === "invalid" ? { invalidKey: true } : {}),
-      ...(result.kind === "error" && result.routeBlocked ? { routeBlocked: true } : {}),
-      message: result.message,
-    };
-  }
-
-  async function read(providerID: string, fresh: boolean): Promise<GatewayInfo> {
-    if (!fresh) {
-      const hit = cache.get(providerID);
-      if (hit && clock() - hit.at < cacheMs) return hit.info;
-    }
-    const pending = inflight.get(providerID);
-    if (pending) return pending;
-
-    const seen = generation.get(providerID) ?? 0;
-    const task = (async () => {
-      const info = await load(providerID);
-      if ((generation.get(providerID) ?? 0) === seen) {
-        cache.set(providerID, { at: clock(), info });
-      }
-      return info;
-    })();
-    inflight.set(providerID, task);
-    try {
-      return await task;
-    } finally {
-      if (inflight.get(providerID) === task) inflight.delete(providerID);
-    }
-  }
-
-  async function store(providerID: string, key: string): Promise<void> {
-    bump(providerID);
-    await options.storage.set(storageKey(providerID), key);
-    cache.delete(providerID);
-  }
-
-  return {
-    query(providerID, queryOptions = {}) {
-      return read(providerID, queryOptions.fresh ?? false);
-    },
-
-    async setKey(providerID, rawKey) {
-      const key = rawKey.trim();
-      if (key === "") {
-        const info = await read(providerID, true);
-        if (!info.hasKey) return { status: "missingKey", info };
-        return { status: info.status === "ok" ? "ok" : "unavailable", info };
-      }
-
-      const base = await baseURL(providerID);
-      if (!base) {
-        const message = "This provider has no base URL.";
-        try {
-          await store(providerID, key);
-        } catch (cause) {
-          return {
-            status: "unavailable",
-            info: { status: "error", hasKey: false, message: messageOf(cause) },
-            message: messageOf(cause),
-          };
-        }
-        return {
-          status: "unavailable",
-          info: { status: "error", hasKey: true, message },
-          message,
-        };
-      }
-
-      const result = await probe(fetchImpl, base, key, timeoutMs);
-      if (result.kind === "invalid") {
-        const existing = await storedKey(providerID);
-        return {
-          status: "invalid",
-          info: {
-            status: "error",
-            hasKey: existing !== undefined,
-            invalidKey: true,
-            message: result.message,
-          },
-          message: result.message,
-        };
-      }
-
-      try {
-        await store(providerID, key);
-      } catch (cause) {
-        return {
-          status: "unavailable",
-          info: { status: "error", hasKey: false, message: messageOf(cause) },
-          message: messageOf(cause),
-        };
-      }
-
-      if (result.kind === "ok") {
-        const info: GatewayInfo = { status: "ok", hasKey: true, ...result.data };
-        cache.set(providerID, { at: clock(), info });
-        return { status: "ok", info };
-      }
-      const info: GatewayInfo = {
-        status: "error",
-        hasKey: true,
-        ...(result.routeBlocked ? { routeBlocked: true } : {}),
-        message: result.message,
-      };
-      cache.set(providerID, { at: clock(), info });
-      return { status: "unavailable", info, message: result.message };
-    },
-
-    async clearKey(providerID) {
-      bump(providerID);
-      try {
-        await options.storage.remove(storageKey(providerID));
-      } catch {
-        // The cache is still dropped, so the next read reports the key as gone.
-      }
-      cache.delete(providerID);
-      return { status: "missingKey", hasKey: false };
-    },
-  };
 }

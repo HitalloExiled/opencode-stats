@@ -1,346 +1,255 @@
 /**
- * Gateway tests — base URL, payload parsing, cache and the key save rules.
+ * Spend capture tests — the two gateway headers, the call-cost and cache-miss
+ * shapes, the request-order fence between sessions and the sampled series.
  */
 
 import { describe, expect, test } from "bun:test";
-import type { Schema } from "effect";
 
-import {
-  createGateway,
-  gatewayBaseURL,
-  parseGatewayPayload,
-  type GatewayFetch,
-  type GatewayFetchResponse,
-  type GatewayStorage,
-} from "../src/gateway";
+import { createSpendCapture, SPEND_SERIES_MAX } from "../src/gateway";
 
-const storage = (
-  initial: Record<string, unknown> = {},
-): GatewayStorage & { values: Map<string, unknown> } => {
-  const values = new Map<string, unknown>(Object.entries(initial));
-  return {
-    values,
-    get: async (key: string) => values.get(key) as Schema.Json | undefined,
-    set: async (key: string, value: Schema.Json) => {
-      values.set(key, value);
-    },
-    remove: async (key: string) => {
-      values.delete(key);
-    },
-  };
-};
+describe("spend capture", () => {
+  const headers = (values: Record<string, string>) => new Headers(values);
 
-const providers = (baseURL: string | null = "https://litellm.example") => {
-  const calls: string[] = [];
-  return {
-    calls,
-    get: async (input: { providerID: string }) => {
-      calls.push(input.providerID);
-      return { data: { id: input.providerID, settings: baseURL ? { baseURL } : {} } };
-    },
-  };
-};
-
-const payload = (info: Record<string, unknown>) => ({ key: "sk-secret", info });
-
-const response = (body: unknown, status = 200) => ({
-  ok: status >= 200 && status < 300,
-  status,
-  json: async () => body,
-});
-
-/** A gateway error with a text body, the way LiteLLM answers 403. */
-const textResponse = (body: string, status: number) => ({
-  ok: false,
-  status,
-  json: async () => JSON.parse(body),
-  text: async () => body,
-});
-
-/** The real LiteLLM answer for a key whose `allowed_routes` blocks `/key/info`. */
-const ROUTE_BLOCKED = JSON.stringify({
-  detail:
-    "Virtual key is not allowed to call this route. Only allowed to call routes: ['llm_api_routes']. Tried to call route: /key/info",
-});
-
-const fetchOf = (
-  handler: (url: string, init?: { headers?: Record<string, string> }) => Promise<unknown>,
-) => {
-  const calls: Array<{ url: string; headers: Record<string, string> | undefined }> = [];
-  const fetch: GatewayFetch = async (url, init) => {
-    calls.push({ url, headers: init?.headers });
-    return (await handler(url, init)) as GatewayFetchResponse;
-  };
-  return { fetch, calls };
-};
-
-describe("gatewayBaseURL", () => {
-  test("reads settings.baseURL and trims the trailing slash", () => {
-    expect(
-      gatewayBaseURL({ data: { settings: { baseURL: "https://litellm.example/" } } }),
-    ).toBe("https://litellm.example");
-    expect(
-      gatewayBaseURL({ data: { settings: { baseURL: "  https://x.test/api//  " } } }),
-    ).toBe("https://x.test/api");
-  });
-
-  test("is undefined without a usable URL", () => {
-    expect(gatewayBaseURL(undefined)).toBeUndefined();
-    expect(gatewayBaseURL({ data: {} })).toBeUndefined();
-    expect(gatewayBaseURL({ data: { settings: { baseURL: "   " } } })).toBeUndefined();
-    expect(gatewayBaseURL({ data: { settings: { baseURL: 42 } } })).toBeUndefined();
-  });
-});
-
-describe("parseGatewayPayload", () => {
-  test("reads spend, budget and the reset in ISO", () => {
-    const parsed = parseGatewayPayload(
-      payload({
-        spend: 12.5,
-        max_budget: 100,
-        budget_duration: "30d",
-        budget_reset_at: "2026-12-01T00:00:00Z",
+  test("reads the key spend and budget from a response", () => {
+    let now = 5_000;
+    const capture = createSpendCapture({ now: () => now });
+    capture.record(
+      "insi",
+      headers({
+        "x-litellm-key-spend": "12.721631784000019",
+        "x-litellm-key-max-budget": "100.0",
       }),
     );
-    expect(parsed).toEqual({
-      spend: 12.5,
+    expect(capture.read("insi")).toEqual({
+      spend: 12.721631784000019,
       limit: 100,
-      duration: "30d",
-      resetsAt: Date.parse("2026-12-01T00:00:00Z"),
+      at: 5_000,
+      series: [{ at: 5_000, spend: 12.721631784000019 }],
     });
   });
 
-  test("null budget means unlimited", () => {
-    expect(parseGatewayPayload(payload({ spend: "3.5", max_budget: null }))).toEqual({
-      spend: 3.5,
-      limit: null,
-      duration: null,
-      resetsAt: null,
-    });
+  test("a response without the spend is ignored", () => {
+    const capture = createSpendCapture();
+    capture.record("insi", headers({ "x-litellm-key-spend": "" }));
+    capture.record("insi", headers({ "x-litellm-key-spend": "not a number" }));
+    capture.record("insi", headers({}));
+    expect(capture.read("insi")).toBeUndefined();
   });
 
-  test("a numeric reset in seconds becomes milliseconds", () => {
-    expect(parseGatewayPayload(payload({ spend: 1, budget_reset_at: 1_764_547_200 }))).toEqual({
-      spend: 1,
-      limit: null,
-      duration: null,
-      resetsAt: 1_764_547_200_000,
-    });
+  test("a zero spend is a cache miss, never a total", () => {
+    const capture = createSpendCapture();
+    capture.record("insi", headers({ "x-litellm-key-spend": "0" }));
+    expect(capture.read("insi")).toBeUndefined();
+    capture.record("insi", headers({ "x-litellm-key-spend": "12.9" }));
+    capture.record("insi", headers({ "x-litellm-key-spend": "0.0" }));
+    expect(capture.read("insi")?.spend).toBe(12.9);
   });
 
-  test("rejects a payload without a spend", () => {
-    expect(parseGatewayPayload(undefined)).toBeUndefined();
-    expect(parseGatewayPayload({})).toBeUndefined();
-    expect(parseGatewayPayload({ info: {} })).toBeUndefined();
-    expect(parseGatewayPayload({ info: { spend: -1 } })).toBeUndefined();
-  });
-});
-
-describe("gateway query", () => {
-  test("reports a missing key without touching the network", async () => {
-    const store = storage();
-    const { fetch, calls } = fetchOf(async () => response(payload({ spend: 1 })));
-    const gateway = createGateway({ storage: store, providers: providers(), fetch });
-
-    expect(await gateway.query("insi")).toEqual({ status: "missingKey", hasKey: false });
-    expect(calls.length).toBe(0);
-  });
-
-  test("reads the key's spend", async () => {
-    const store = storage({ "gateway.key.insi": "sk-test" });
-    const { fetch, calls } = fetchOf(async () =>
-      response(payload({ spend: 7.25, max_budget: 50, budget_reset_at: "2026-12-01T00:00:00Z" })),
+  test("a non-streaming answer repeats the call cost in both headers: ignored", () => {
+    const capture = createSpendCapture();
+    capture.record(
+      "insi",
+      headers({ "x-litellm-key-spend": "0.0002439", "x-litellm-response-cost": "0.0002439" }),
     );
-    const gateway = createGateway({ storage: store, providers: providers(), fetch });
-
-    expect(await gateway.query("insi")).toEqual({
-      status: "ok",
-      hasKey: true,
-      spend: 7.25,
-      limit: 50,
-      duration: null,
-      resetsAt: Date.parse("2026-12-01T00:00:00Z"),
-    });
-    expect(calls[0]?.url).toBe("https://litellm.example/key/info");
-    expect(calls[0]?.headers?.Authorization).toBe("Bearer sk-test");
+    expect(capture.read("insi")).toBeUndefined();
+    // Streaming has no `x-litellm-response-cost` and carries the key total.
+    capture.record("insi", headers({ "x-litellm-key-spend": "12.93" }));
+    expect(capture.read("insi")?.spend).toBe(12.93);
+    // A non-streaming answer while a total exists must not look like a reset.
+    capture.record(
+      "insi",
+      headers({ "x-litellm-key-spend": "0.00001", "x-litellm-response-cost": "0.00001" }),
+    );
+    expect(capture.read("insi")?.spend).toBe(12.93);
   });
 
-  test("flags a rejected key", async () => {
-    const store = storage({ "gateway.key.insi": "sk-dead" });
-    const { fetch } = fetchOf(async () => response({}, 401));
-    const gateway = createGateway({ storage: store, providers: providers(), fetch });
-
-    const info = await gateway.query("insi");
-    expect(info.status).toBe("error");
-    expect(info.hasKey).toBe(true);
-    expect(info.invalidKey).toBe(true);
+  test("a budget of zero or missing reads as no limit", () => {
+    const capture = createSpendCapture();
+    capture.record("insi", headers({ "x-litellm-key-spend": "1" }));
+    expect(capture.read("insi")?.limit).toBeNull();
+    capture.record("insi", headers({ "x-litellm-key-spend": "2", "x-litellm-key-max-budget": "0" }));
+    expect(capture.read("insi")?.limit).toBeNull();
   });
 
-  test("a 403 that blocks /key/info is a route block, not a rejected key", async () => {
-    const store = storage({ "gateway.key.insi": "sk-valid" });
-    const { fetch } = fetchOf(async () => textResponse(ROUTE_BLOCKED, 403));
-    const gateway = createGateway({ storage: store, providers: providers(), fetch });
-
-    const info = await gateway.query("insi");
-    expect(info.status).toBe("error");
-    expect(info.hasKey).toBe(true);
-    expect(info.routeBlocked).toBe(true);
-    expect(info.invalidKey).toBeUndefined();
-    // The detail the route returned is what the user sees.
-    expect(info.message).toContain("llm_api_routes");
+  test("a late response with an older spend never moves the total back", () => {
+    const capture = createSpendCapture();
+    capture.record("insi", headers({ "x-litellm-key-spend": "12.7" }));
+    capture.record("insi", headers({ "x-litellm-key-spend": "12.6" }));
+    expect(capture.read("insi")?.spend).toBe(12.7);
   });
 
-  test("a plain 403 stays a rejected key", async () => {
-    const store = storage({ "gateway.key.insi": "sk-dead" });
-    const { fetch } = fetchOf(async () => textResponse('{"detail":"Invalid API key"}', 403));
-    const gateway = createGateway({ storage: store, providers: providers(), fetch });
-
-    const info = await gateway.query("insi");
-    expect(info.invalidKey).toBe(true);
-    expect(info.routeBlocked).toBeUndefined();
+  test("a response from a request that started before the reset cannot revive the old total", () => {
+    const capture = createSpendCapture();
+    // Request 1 starts before the budget window restarts.
+    capture.record("insi", headers({ "x-litellm-key-spend": "12.9" }), 100);
+    // Request 2 starts after it and reports the new cycle's total.
+    capture.record("insi", headers({ "x-litellm-key-spend": "0.08" }), 200);
+    expect(capture.read("insi")?.spend).toBe(0.08);
+    // Request 1's slow response lands last: its start is older, so it loses even
+    // though it carries the highest number.
+    capture.record("insi", headers({ "x-litellm-key-spend": "12.9" }), 100.5);
+    expect(capture.read("insi")?.spend).toBe(0.08);
   });
 
-  test("reports a network failure without throwing", async () => {
-    const store = storage({ "gateway.key.insi": "sk-test" });
-    const { fetch } = fetchOf(async () => {
-      throw new Error("offline");
-    });
-    const gateway = createGateway({ storage: store, providers: providers(), fetch });
-
-    const info = await gateway.query("insi");
-    expect(info.status).toBe("error");
-    expect(info.message).toBe("offline");
+  test("a newer request with a higher total is accepted", () => {
+    const capture = createSpendCapture();
+    capture.record("insi", headers({ "x-litellm-key-spend": "12.5" }), 100);
+    capture.record("insi", headers({ "x-litellm-key-spend": "12.9" }), 200);
+    expect(capture.read("insi")?.spend).toBe(12.9);
   });
 
-  test("reports a provider without a base URL", async () => {
-    const store = storage({ "gateway.key.insi": "sk-test" });
-    const { fetch, calls } = fetchOf(async () => response(payload({ spend: 1 })));
-    const gateway = createGateway({
-      storage: store,
-      providers: providers(null),
-      fetch,
-    });
-
-    const info = await gateway.query("insi");
-    expect(info.status).toBe("error");
-    expect(info.message).toContain("base URL");
-    expect(calls.length).toBe(0);
+  test("an older request with a much lower spend is not mistaken for a reset", () => {
+    const capture = createSpendCapture();
+    // Request 2 starts later and reports the current total.
+    capture.record("insi", headers({ "x-litellm-key-spend": "12.9" }), 200);
+    // Request 1 started when the key had spent only 4.0 and lands last: without
+    // the start order this >50% drop would pass as a budget reset.
+    capture.record("insi", headers({ "x-litellm-key-spend": "4.0" }), 100);
+    expect(capture.read("insi")?.spend).toBe(12.9);
   });
 
-  test("caches for the TTL and refreshes on demand", async () => {
-    let now = 1_000;
-    const store = storage({ "gateway.key.insi": "sk-test" });
-    const { fetch, calls } = fetchOf(async () => response(payload({ spend: 2 })));
-    const gateway = createGateway({
-      storage: store,
-      providers: providers(),
-      fetch,
-      now: () => now,
-      cacheMs: 1_000,
-    });
+  test("a record without a start stamp keeps the last known fence", () => {
+    const capture = createSpendCapture();
+    capture.record("insi", headers({ "x-litellm-key-spend": "12.5" }), 100);
+    // A hot reload can lose the stamp of a request already in flight.
+    capture.record("insi", headers({ "x-litellm-key-spend": "12.6" }));
+    expect(capture.read("insi")?.spend).toBe(12.6);
+    // The fence from request 1 still rejects anything that started before it.
+    capture.record("insi", headers({ "x-litellm-key-spend": "12.7" }), 50);
+    expect(capture.read("insi")?.spend).toBe(12.6);
+  });
 
-    await gateway.query("insi");
-    await gateway.query("insi");
-    expect(calls.length).toBe(1);
+  test("a reset-sized drop (the budget window restarted) is accepted", () => {
+    const capture = createSpendCapture();
+    capture.record("insi", headers({ "x-litellm-key-spend": "90" }));
+    capture.record("insi", headers({ "x-litellm-key-spend": "0.02" }));
+    expect(capture.read("insi")?.spend).toBe(0.02);
+  });
 
-    now += 1_001;
-    await gateway.query("insi");
-    expect(calls.length).toBe(2);
-
-    await gateway.query("insi", { fresh: true });
-    expect(calls.length).toBe(3);
+  test("keeps one value per provider and clears on demand", () => {
+    const capture = createSpendCapture();
+    capture.record("insi", headers({ "x-litellm-key-spend": "1" }));
+    capture.record("other", headers({ "x-litellm-key-spend": "2" }));
+    expect(capture.read("insi")?.spend).toBe(1);
+    expect(capture.read("other")?.spend).toBe(2);
+    expect(capture.providers()).toEqual(["insi", "other"]);
+    capture.clear("insi");
+    expect(capture.read("insi")).toBeUndefined();
+    expect(capture.read("other")?.spend).toBe(2);
+    expect(capture.providers()).toEqual(["other"]);
   });
 });
 
-describe("gateway keys", () => {
-  test("stores a validated key and its spend", async () => {
-    const store = storage();
-    const { fetch, calls } = fetchOf(async () => response(payload({ spend: 4 })));
-    const gateway = createGateway({ storage: store, providers: providers(), fetch });
+describe("capture state", () => {
+  test("state() is what hydrate() restores, gap included", () => {
+    let now = 0;
+    const source = createSpendCapture({ now: () => now });
+    source.record("insi", new Headers({ "x-litellm-key-spend": "1", "x-litellm-key-max-budget": "100" }));
+    now = 1_000;
+    source.record("insi", new Headers({ "x-litellm-key-spend": "2" }));
+    const state = source.state("insi")!;
 
-    const saved = await gateway.setKey("insi", "  sk-new  ");
-    expect(saved.status).toBe("ok");
-    expect(store.values.get("gateway.key.insi")).toBe("sk-new");
-    expect(calls[0]?.headers?.Authorization).toBe("Bearer sk-new");
-    expect(saved.info).toEqual({
-      status: "ok",
-      hasKey: true,
-      spend: 4,
+    const target = createSpendCapture();
+    target.hydrate("insi", state);
+
+    expect(target.read("insi")).toEqual({
+      spend: 2,
+      limit: 100,
+      at: 1_000,
+      series: [
+        { at: 0, spend: 1 },
+        { at: 1_000, spend: 2 },
+      ],
+    });
+  });
+
+  test("a live reading is not overwritten by hydration", () => {
+    const capture = createSpendCapture({ now: () => 5_000 });
+    capture.record("insi", new Headers({ "x-litellm-key-spend": "2" }));
+    capture.hydrate("insi", {
+      spend: 99,
       limit: null,
-      duration: null,
-      resetsAt: null,
+      at: 1_000,
+      series: [{ at: 1_000, spend: 99 }],
+      minGap: 0,
     });
+    expect(capture.read("insi")?.spend).toBe(2);
+    expect(capture.read("insi")?.series).toEqual([{ at: 5_000, spend: 2 }]);
+  });
+});
+
+describe("spend series", () => {
+  const headers = (spend: number) => new Headers({ "x-litellm-key-spend": String(spend) });
+
+  test("keeps the readings oldest first", () => {
+    let now = 1_000;
+    const capture = createSpendCapture({ now: () => now });
+    for (const spend of [1, 2, 3]) {
+      capture.record("insi", headers(spend));
+      now += 30_000;
+    }
+    expect(capture.read("insi")?.series).toEqual([
+      { at: 1_000, spend: 1 },
+      { at: 31_000, spend: 2 },
+      { at: 61_000, spend: 3 },
+    ]);
   });
 
-  test("does not store a key the gateway rejects", async () => {
-    const store = storage();
-    const { fetch } = fetchOf(async () => response({}, 403));
-    const gateway = createGateway({ storage: store, providers: providers(), fetch });
-
-    const saved = await gateway.setKey("insi", "sk-bad");
-    expect(saved.status).toBe("invalid");
-    expect(saved.info.invalidKey).toBe(true);
-    expect(store.values.has("gateway.key.insi")).toBe(false);
+  test("two readings of the same instant collapse into the newest one", () => {
+    let now = 0;
+    const capture = createSpendCapture({ now: () => now });
+    capture.record("insi", headers(1));
+    capture.record("insi", headers(1.1));
+    expect(capture.read("insi")?.series).toEqual([{ at: 0, spend: 1.1 }]);
   });
 
-  test("stores a valid key even when the gateway blocks the spend route", async () => {
-    const store = storage();
-    const { fetch } = fetchOf(async () => textResponse(ROUTE_BLOCKED, 403));
-    const gateway = createGateway({ storage: store, providers: providers(), fetch });
-
-    const saved = await gateway.setKey("insi", "sk-valid");
-    expect(saved.status).toBe("unavailable");
-    expect(saved.info.routeBlocked).toBe(true);
-    expect(saved.info.hasKey).toBe(true);
-    expect(store.values.get("gateway.key.insi")).toBe("sk-valid");
-  });
-
-  test("keeps a key the gateway could not validate", async () => {
-    const store = storage();
-    const { fetch } = fetchOf(async () => {
-      throw new Error("offline");
+  test("after a decimation, readings inside the new gap collapse too", () => {
+    let now = 0;
+    const capture = createSpendCapture({ now: () => now });
+    for (let step = 1; step <= SPEND_SERIES_MAX + 1; step++) {
+      now += 1_000;
+      capture.record("insi", headers(step));
+    }
+    const before = capture.read("insi")!.series.length;
+    // The gap is now a minute: a reading 30 s later is the same slot.
+    now += 30_000;
+    capture.record("insi", headers(SPEND_SERIES_MAX + 2));
+    expect(capture.read("insi")!.series.length).toBe(before);
+    expect(capture.read("insi")!.series[before - 1]).toEqual({
+      at: now,
+      spend: SPEND_SERIES_MAX + 2,
     });
-    const gateway = createGateway({ storage: store, providers: providers(), fetch });
-
-    const saved = await gateway.setKey("insi", "sk-keep");
-    expect(saved.status).toBe("unavailable");
-    expect(store.values.get("gateway.key.insi")).toBe("sk-keep");
+    // Past the gap it is a new point.
+    now += 90_000;
+    capture.record("insi", headers(SPEND_SERIES_MAX + 3));
+    expect(capture.read("insi")!.series.length).toBe(before + 1);
   });
 
-  test("a blank key keeps the stored one", async () => {
-    const store = storage({ "gateway.key.insi": "sk-old" });
-    const { fetch } = fetchOf(async () => response(payload({ spend: 6 })));
-    const gateway = createGateway({ storage: store, providers: providers(), fetch });
-
-    const saved = await gateway.setKey("insi", "   ");
-    expect(saved.status).toBe("ok");
-    expect(store.values.get("gateway.key.insi")).toBe("sk-old");
-    expect(saved.info.spend).toBe(6);
+  test("a budget reset starts a new series", () => {
+    let now = 0;
+    const capture = createSpendCapture({ now: () => now });
+    capture.record("insi", headers(90));
+    now = 10_000;
+    capture.record("insi", headers(90.4));
+    now = 20_000;
+    capture.record("insi", headers(0.02));
+    expect(capture.read("insi")?.series).toEqual([{ at: 20_000, spend: 0.02 }]);
   });
 
-  test("removing the key drops the cache and the stored value", async () => {
-    const store = storage({ "gateway.key.insi": "sk-test" });
-    const { fetch, calls } = fetchOf(async () => response(payload({ spend: 2 })));
-    const gateway = createGateway({ storage: store, providers: providers(), fetch });
-
-    expect(await gateway.query("insi")).toMatchObject({ status: "ok", spend: 2 });
-    expect(await gateway.clearKey("insi")).toEqual({ status: "missingKey", hasKey: false });
-    expect(store.values.has("gateway.key.insi")).toBe(false);
-
-    expect(await gateway.query("insi")).toEqual({ status: "missingKey", hasKey: false });
-    expect(calls.length).toBe(1);
-  });
-
-  test("a new key invalidates the cached spend", async () => {
-    const store = storage({ "gateway.key.insi": "sk-old" });
-    let spend = 2;
-    const { fetch } = fetchOf(async () => response(payload({ spend })));
-    const gateway = createGateway({ storage: store, providers: providers(), fetch });
-
-    expect(await gateway.query("insi")).toMatchObject({ spend: 2 });
-    spend = 9;
-    const saved = await gateway.setKey("insi", "sk-new");
-    expect(saved.info.spend).toBe(9);
-    expect(await gateway.query("insi")).toMatchObject({ spend: 9 });
+  test("an oversized series halves its resolution and keeps the newest", () => {
+    let now = 0;
+    const capture = createSpendCapture({ now: () => now });
+    for (let step = 1; step <= SPEND_SERIES_MAX + 40; step++) {
+      now += 1_000;
+      capture.record("insi", headers(step));
+    }
+    const series = capture.read("insi")?.series ?? [];
+    expect(series.length).toBeLessThanOrEqual(SPEND_SERIES_MAX);
+    expect(series[series.length - 1]!.spend).toBe(SPEND_SERIES_MAX + 40);
+    // The oldest reading survives the decimation.
+    expect(series[0]!.spend).toBe(1);
+    // Strictly increasing timestamps.
+    const times = series.map((point) => point.at);
+    expect(times).toEqual([...times].sort((a, b) => a - b));
   });
 });

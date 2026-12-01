@@ -1140,7 +1140,6 @@ export function StatsView(props: { session: MountedSession }) {
         </section>
 
         <CostChart
-          client={session.server.client}
           active={enabled() && !observability.hidden() && panel.visible()}
         />
 

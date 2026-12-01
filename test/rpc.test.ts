@@ -5,7 +5,7 @@
 import { describe, expect, test } from "bun:test";
 
 import { createCaptureStore } from "../src/capture";
-import type { Gateway } from "../src/gateway";
+import { createSpendCapture } from "../src/gateway";
 import { createObservability, type ObservabilityStorage } from "../src/observability";
 import type { CaptureInput } from "../src/prompt";
 import { createRpcHandlers } from "../src/rpc";
@@ -40,27 +40,26 @@ function setup(initial?: boolean) {
     scheduler,
     now: () => 1000,
   });
+  const capture = createSpendCapture();
   const runtime = {
     version: RUNTIME_VERSION,
     store,
     scheduler,
     observability,
+    capture,
+    spendStore: {
+      hydrate: async () => undefined,
+      touch: () => undefined,
+      flush: async () => undefined,
+    },
     bindStorage: async () => undefined,
   } as StatsRuntime;
-  const gateway: Gateway = {
-    query: async () => ({ status: "missingKey", hasKey: false }),
-    setKey: async () => ({
-      status: "missingKey",
-      info: { status: "missingKey", hasKey: false },
-    }),
-    clearKey: async () => ({ status: "missingKey", hasKey: false }),
-  };
-  const handlers = createRpcHandlers(runtime, gateway) as unknown as {
+  const handlers = createRpcHandlers(runtime) as unknown as {
     [K in keyof ReturnType<typeof createRpcHandlers>]: Unary<
       ReturnType<typeof createRpcHandlers>[K]
     >;
   };
-  return { store, scheduler, observability, values, writes, handlers };
+  return { store, scheduler, observability, capture, values, writes, handlers };
 }
 
 describe("stats RPC handlers", () => {
@@ -93,17 +92,40 @@ describe("stats RPC handlers", () => {
     expect(values.get("observability")).toBe(true);
   });
 
-  test("gateway delegates to the service", async () => {
-    const { handlers } = setup();
+  test("gateway lists the providers the responses reported, highest spend first", async () => {
+    const { capture, handlers } = setup();
 
-    expect(await handlers.gateway({ providerID: "insi" })).toEqual({
-      status: "missingKey",
-      hasKey: false,
-    });
-    expect(await handlers.clearGatewayKey({ providerID: "insi" })).toEqual({
-      status: "missingKey",
-      hasKey: false,
-    });
+    expect(await handlers.gateway({})).toEqual({ providers: [] });
+
+    capture.record(
+      "insi",
+      new Headers({
+        "x-litellm-key-spend": "0.82",
+        "x-litellm-key-max-budget": "100.0",
+      }),
+    );
+    capture.record(
+      "other",
+      new Headers({ "x-litellm-key-spend": "4.5" }),
+    );
+
+    const view = await handlers.gateway({});
+    expect(view.providers).toEqual([
+      { providerID: "other", spend: 4.5, limit: null },
+      { providerID: "insi", spend: 0.82, limit: 100 },
+    ]);
+    // Without a request, the server describes the highest spender.
+    expect(view.providerID).toBe("other");
+    expect(view.info).toMatchObject({ spend: 4.5, limit: null });
+
+    const picked = await handlers.gateway({ providerID: "insi" });
+    expect(picked.providerID).toBe("insi");
+    expect(picked.info?.spend).toBe(0.82);
+    expect(picked.info?.series?.at(-1)).toMatchObject({ spend: 0.82 });
+
+    // An unknown provider falls back to the top of the list instead of failing.
+    const stale = await handlers.gateway({ providerID: "gone" });
+    expect(stale.providerID).toBe("other");
   });
 
   test("systemPrompt reports a missing capture", async () => {

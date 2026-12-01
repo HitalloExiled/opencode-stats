@@ -1,21 +1,18 @@
 /**
  * Cost + projection card.
  *
- * The chart is machine-wide: one provider at a time, cumulative spend since the
- * last top-up (`ultima recarga`), plus a straight projection from today with the
- * average daily cost measured since then. The optional budget is a horizontal
- * cutoff; when the projection crosses it, the card shows the date.
+ * The curve is the **key's own spend over time**, as the provider's responses
+ * report it: the server keeps a sample series of `x-litellm-key-spend` per
+ * gateway and the card plots it. Nothing here estimates cost — the old local
+ * price estimate (`session.stats`) is gone, so the total, the curve, the
+ * average and the crossing all come from the same money.
  *
- * `lastRecharge` anchors the cycle: the series starts there (or at the start of
- * the window when it is older, with the spending in between folded into the
- * baseline). Editing `already spent` does not move the anchor: each save is one
- * signed external step at its instant, so the measured history keeps its shape
- * and the running total — and the forecast that starts from it — follows the
- * edit. Every editable field lives in the config modal (`./cost-config`).
+ * The budget (`x-litellm-key-max-budget`) is a horizontal cutoff; when the
+ * projection crosses it, the card shows the date. The card is read-only and
+ * without a response it shows a short empty state.
  *
- * All the math lives in `../cost`; this file only fetches the axis slices, maps
- * time and cost into pixels and renders. The data comes from `session.stats`
- * per slice, never from the app database.
+ * All the math lives in `../cost`; this file only fetches the capture, maps
+ * time and cost into pixels and renders.
  */
 
 import {
@@ -31,45 +28,26 @@ import {
 import { usePlugin } from "@opencode/plugin/gui";
 
 import {
-  adjustmentTotal,
-  applyCostAdjustments,
-  averageDailyCost,
   axisEnd,
-  baselineAtMark,
-  clampStart,
-  costRanges,
+  COST_AXIS_MAX_DAYS,
   costScale,
-  cumulativeSeries,
-  dayWindow,
   fitCheckpoints,
   forecastTicks,
   formatCost,
   formatCostAxis,
   formatCostDate,
-  formatCostInstant,
-  formatCostValue,
   formatPercent,
-  formatRechargeDate,
   gatewayCycle,
   limitCrossing,
   monotoneCurve,
   percentOf,
   percentScale,
   projectionSeries,
-  spanDays,
+  sampledDailyCost,
   type PlotPoint,
 } from "../cost";
-import {
-  clearCostCache,
-  fetchCostRanges,
-  providerDays,
-  providerTotals,
-  type CostRangeResult,
-  type StatsClient,
-} from "./cost-source";
-import { openCostConfig } from "./cost-config";
 import { costSettingsFor } from "./cost-settings";
-import { StatsRpc, type GatewayInfo } from "./contract";
+import { StatsRpc, type GatewayInfo, type GatewayProvider } from "./contract";
 import { useLocale, useT } from "./i18n";
 import chartCss from "./chart.scss?inline";
 import costCss from "./cost-chart.scss?inline";
@@ -90,29 +68,18 @@ const DAY_MS = 86_400_000;
 /** Unique ids for the per-instance gradient and hatch pattern. */
 let instances = 0;
 
-/** Beyond this the axis is clamped and the card says the top-up is older. */
-const COST_START_MAX_DAYS = 90;
-
 type Loaded = {
   /** Clock of the load, so the axis and the projection share one "now". */
   at: number;
-  /** Provider the slices describe. */
+  /** Providers with a captured reading, highest spend first. */
+  providers: readonly GatewayProvider[];
+  /** Provider the details describe. */
   id: string | null;
-  /** Start of the measured cycle: the top-up, or the legacy zero mark. */
-  reset: number | undefined;
-  /** First instant on the axis (the top-up, or the window start). */
-  start: number;
-  /** Slices of the selected provider, from `start` to `at`. */
-  buckets: CostRangeResult[];
-  /** Whole-window slices, so the provider picker ranks the window. */
-  totals: CostRangeResult[];
-  /** Spending between the top-up and the window start, per provider. */
-  offset: Record<string, number>;
-  /** The selected provider's gateway answer; null when it could not be read. */
-  gateway: GatewayInfo | null;
+  /** Spend, budget and history of that provider. */
+  info: GatewayInfo | null;
 };
 
-export function CostChart(props: { client: StatsClient; active: boolean }) {
+export function CostChart(props: { active: boolean }) {
   const ctx = usePlugin();
   const t = useT();
   const locale = useLocale();
@@ -129,85 +96,57 @@ export function CostChart(props: { client: StatsClient; active: boolean }) {
   });
 
   const now = createMemo(() => loaded()?.at ?? Date.now());
-  const windowCount = createMemo(
-    () => loaded()?.totals.length || settings.window(),
-  );
 
-  const providers = createMemo(() => providerTotals(loaded()?.totals ?? []));
+  const providers = createMemo(() => loaded()?.providers ?? []);
 
   const provider = createMemo(() => {
     const list = providers();
     const selected = settings.selected();
-    if (selected && list.some((entry) => entry.id === selected)) return selected;
-    return list[0]?.id;
+    if (selected && list.some((entry) => entry.providerID === selected)) return selected;
+    return list[0]?.providerID;
   });
 
-  /** The selected provider's gateway answer, when this load fetched one. */
-  const gateway = createMemo(() => loaded()?.gateway ?? null);
-
-  /** Key spend folded into the base captured at the top-up. */
+  /** The key's total and budget; the card draws exactly these numbers. */
   const cycle = createMemo(() => {
     const data = loaded();
-    const info = data?.gateway;
-    if (!data?.id || !info || info.status !== "ok" || info.spend === undefined) {
-      return undefined;
-    }
-    return gatewayCycle(
-      info.spend,
-      info.limit,
-      info.resetsAt,
-      settings.gatewayBase(data.id),
-      settings.gatewayResetAt(data.id),
-    );
+    const info = data?.info;
+    if (!data?.id || !info) return undefined;
+    return gatewayCycle(info.spend, info.limit);
   });
 
-  const series = createMemo(() => {
-    const data = loaded();
-    if (!data?.id) return undefined;
-    const days = providerDays(data.buckets, data.id);
-    // The informed total and its edits are read live from the store: an edit
-    // changes the value, not the fetched slices, so the history keeps its shape
-    // and only the step (and the total/forecast after it) moves. With the
-    // gateway connected, the key spend captured at the top-up is the baseline
-    // and the manual edits are ignored; the key total is the truth.
-    const keyed = cycle();
-    const adjustments = keyed ? [] : settings.adjustments(data.id);
-    const base = keyed
-      ? keyed.base
-      : baselineAtMark(settings.spent(data.id), adjustments);
-    const baseline = base + (data.offset[data.id] ?? 0);
-    const curve = cumulativeSeries(days, baseline, data.at);
-    // Make the drawn line land on the key's total: the gateway may include
-    // spending this machine did not measure (another client on the same key).
-    const measured = baseline + curve.total + adjustmentTotal(adjustments);
-    const steps = keyed
-      ? [{ at: data.at, delta: keyed.spent - measured }]
-      : adjustments;
-    return { points: applyCostAdjustments(curve.points, steps), total: curve.total };
+  /** The key's own readings, oldest first. The curve is never an estimate. */
+  const series = createMemo<{ points: { t: number; value: number }[] } | undefined>(() => {
+    const readings = loaded()?.info?.series ?? [];
+    if (readings.length === 0) return undefined;
+    // The axis is capped 90 days back; an older point stays as the anchor of
+    // the first segment instead of piling up on the left edge.
+    const floor = now() - COST_AXIS_MAX_DAYS * DAY_MS;
+    const found = readings.findIndex((reading) => reading.at >= floor);
+    const from =
+      found === -1 ? readings.length - 1 : found === 0 ? 0 : found - 1;
+    const points = readings
+      .slice(from)
+      .map((reading) => ({ t: reading.at, value: reading.spend }));
+    return { points };
   });
 
-  const total = createMemo(() => series()?.total ?? 0);
-  const current = createMemo(() => {
-    const keyed = cycle();
-    if (keyed) return keyed.spent;
-    const points = series()?.points ?? [];
-    return points[points.length - 1]?.value ?? 0;
-  });
+  const current = createMemo(() => cycle()?.spent ?? 0);
+
+  /**
+   * Rate the key itself shows: the spend it gained over the stretch it was
+   * sampled. The stretch has a one-hour floor (see `sampledDailyCost`), so a
+   * series minutes old still has a slope instead of projecting zero.
+   */
   const average = createMemo(() => {
-    const data = loaded();
-    if (!data) return 0;
-    return averageDailyCost(
-      total(),
-      spanDays(data.at, data.start, windowCount(), data.reset !== undefined),
-    );
+    const points = series()?.points ?? [];
+    if (points.length < 2) return 0;
+    return sampledDailyCost(points[0]!, points[points.length - 1]!);
   });
 
-  const limit = createMemo(() => {
-    const keyed = cycle();
-    if (keyed && keyed.limit !== undefined) return keyed.limit;
-    const id = provider();
-    return id ? settings.limit(id) : undefined;
-  });
+  /** A projection needs two readings; one point has no slope. */
+  const hasRate = createMemo(() => (series()?.points.length ?? 0) >= 2);
+
+  const limit = createMemo(() => cycle()?.limit);
 
   const crossing = createMemo(() =>
     limitCrossing(current(), limit(), average(), now()),
@@ -219,10 +158,11 @@ export function CostChart(props: { client: StatsClient; active: boolean }) {
     return value !== undefined && Number.isFinite(value) && value > 0 ? value : undefined;
   });
 
-  /** First instant on the axis: the top-up (or the legacy mark), else the window. */
-  const startAt = createMemo(
-    () => loaded()?.start ?? dayWindow(Date.now(), settings.window()).from,
-  );
+  /** First instant on the axis: the oldest reading, capped at 90 days back. */
+  const startAt = createMemo(() => {
+    const first = series()?.points[0]?.t ?? now();
+    return Math.max(first, now() - COST_AXIS_MAX_DAYS * DAY_MS);
+  });
 
   // The drawn future: a little past the crossing, capped at 90 days; without a
   // crossing in reach, a fixed 30-day horizon.
@@ -231,11 +171,13 @@ export function CostChart(props: { client: StatsClient; active: boolean }) {
   );
 
   const projected = createMemo(() =>
-    projectionSeries(
-      { t: now(), value: current() },
-      average(),
-      projectionEnd(),
-    ),
+    hasRate()
+      ? projectionSeries(
+          { t: now(), value: current() },
+          average(),
+          projectionEnd(),
+        )
+      : [],
   );
 
   /** The crossing is only drawn when the axis reaches it. */
@@ -252,12 +194,11 @@ export function CostChart(props: { client: StatsClient; active: boolean }) {
   // One scale for both modes: percentage of the limit (the 100% line always in
   // view, like the reference chart) or USD. `at` maps a USD value into axis
   // units, so the paths and the grid share the same mapping. The history peak is
-  // included: a downward edit leaves earlier values above the current one.
+  // included: a budget reset is the only drop, and it starts a new series.
   const yAxis = createMemo(() => {
     const values = [
       ...(series()?.points ?? []).map((point) => point.value),
       ...projected().map((point) => point.value),
-      // The gateway total may sit above the locally measured curve.
       current(),
     ];
     const top = values.length > 0 ? Math.max(...values) : 0;
@@ -371,14 +312,11 @@ export function CostChart(props: { client: StatsClient; active: boolean }) {
     return t("stats.costBalanceEnds", formatCostDate(crossing()!, locale, true));
   });
 
-  /** A key is stored but the gateway did not answer: the card uses the manual fields. */
-  const gatewayWarning = createMemo(() => {
-    const info = gateway();
-    if (!info || info.status !== "error" || !info.hasKey) return undefined;
-    if (info.invalidKey) return t("stats.costGatewayInvalid");
-    if (info.routeBlocked) return t("stats.costGatewayRoute");
-    return t("stats.costGatewayUnavailable", info.message ?? "—");
-  });
+  const gatewayBlocked = createMemo(() => cycle() === undefined);
+
+  const refresh = (): void => {
+    setReload((value) => value + 1);
+  };
 
   const uid = `stats-cost-${++instances}`;
 
@@ -406,167 +344,34 @@ export function CostChart(props: { client: StatsClient; active: boolean }) {
   /** Pill behind the current date label; SVG has no text background. */
   const pillWidth = (label: string): number => Math.round(label.length * 4.8 + 12);
 
-/** Centers a date label, clamped so the first and the last never clip. */
+  /** Centers a date label, clamped so the first and the last never clip. */
   const tickX = (tick: { x: number; label: string }): number => {
     const half = pillWidth(tick.label) / 2;
     return Math.min(Math.max(tick.x, LEFT + half), width() - RIGHT - half);
   };
 
-  const anchor = createMemo(() => {
-    const id = provider();
-    if (!id) return undefined;
-    return settings.lastRecharge(id) ?? settings.spentAt(id);
-  });
-
-  /** The top-up is older than the axis can reach: the series starts later. */
-  const clampedDays = createMemo(() => {
-    const start = settings.lastRecharge(provider() ?? "");
-    if (start === undefined) return undefined;
-    const days = Math.floor((now() - start) / DAY_MS);
-    return days > COST_START_MAX_DAYS ? days : undefined;
-  });
-
-  /** "Top-up on 26/11/2026", or the legacy "Counting from <instant>". */
-  const anchorNote = createMemo(() => {
-    const start = anchor();
-    if (start === undefined) return undefined;
-    const recharge = provider() ? settings.lastRecharge(provider()!) : undefined;
-    return recharge !== undefined
-      ? t("stats.costSinceRecharge", formatRechargeDate(recharge, locale))
-      : t("stats.costSince", formatCostInstant(start, locale));
-  });
-
-  /** Read-only recap of the configured values, under the legend. */
-  const configSummary = createMemo(() => {
-    const id = provider();
-    if (!id) return "";
-    const parts = [t("stats.costLimit"), formatCostValue(limit(), locale)];
-    if (cycle() || settings.spent(id) !== undefined) {
-      // The recap shows what the card draws now, not the internal baseline.
-      parts.push(
-        t("stats.costSpent"),
-        formatCostValue(loaded() ? current() : settings.spent(id), locale),
-      );
-    }
-    const recharge = settings.lastRecharge(id);
-    if (recharge !== undefined) {
-      parts.push(t("stats.costRecharge"), formatRechargeDate(recharge, locale));
-    }
-    const info = gateway();
-    if (info?.status === "ok" && info.spend !== undefined) {
-      parts.push(t("stats.costGateway"), formatCostValue(info.spend, locale));
-    }
-    return parts.join(" · ");
-  });
-
-  const refresh = (): void => {
-    setReload((value) => value + 1);
-  };
-
-  const openConfig = (): void => {
-    const id = provider();
-    if (!id) return;
-    openCostConfig({
-      ctx,
-      settings,
-      providerID: id,
-      // The field edits the total the card draws, so it starts there; before the
-      // first load the stored value is the best available number.
-      prefillSpent: loaded() ? current() : settings.spent(id),
-      // Read at save time: the step is "typed minus what is drawn then", so an
-      // edit saved after more cost accrued still lands on the typed number.
-      current: () => current(),
-      onSaved: refresh,
-    });
-  };
-
-  const openRenew = (): void => {
-    const id = provider();
-    if (!id) return;
-    // A top-up starts a new cycle at now, so the baseline is usually 0. The
-    // cycle only moves when the modal is confirmed, and the exact instant is
-    // kept while the field is untouched.
-    openCostConfig({
-      ctx,
-      settings,
-      providerID: id,
-      prefillAt: Date.now(),
-      prefillSpent: 0,
-      current: () => current(),
-      onSaved: refresh,
-    });
-  };
-
-  /** The gateway answer never fails the card: a null value falls back to manual. */
-  const readGateway = async (providerID: string): Promise<GatewayInfo | null> => {
-    try {
-      return await ctx.client.rpc(StatsRpc).gateway({ providerID });
-    } catch {
-      return null;
-    }
+  const readGateway = async (providerID: string | null) => {
+    return ctx.client.rpc(StatsRpc).gateway(
+      providerID === null ? {} : { providerID },
+    );
   };
 
   const load = async (): Promise<void> => {
     if (pending) pending.aborted = true;
     const token = { aborted: false };
     pending = token;
-    const at = Date.now();
     setLoading(true);
     setError(null);
     try {
-      const size = settings.window();
-      // The picker ranks the whole window, so its slices are always fetched.
-      const windowPlan = costRanges(at, size);
-      const totals = await fetchCostRanges(props.client, windowPlan.buckets, {
-        signal: token,
-        now: at,
-      });
+      // One call: the providers seen by the capture plus the details of the
+      // selected one (the server falls back to the highest spender).
+      const view = await readGateway(settings.selected());
       if (token.aborted) return;
-
-      const list = providerTotals(totals);
-      const selected = settings.selected();
-      const id =
-        selected && list.some((entry) => entry.id === selected) ? selected : list[0]?.id;
-      const spentAt = id
-        ? clampStart(settings.lastRecharge(id) ?? settings.spentAt(id), at)
-        : undefined;
-      const plan = costRanges(at, size, spentAt);
-      // Start the gateway read now so it overlaps the cost slices.
-      const gatewayPromise = id ? readGateway(id) : Promise.resolve(null);
-
-      let offset: Record<string, number> = {};
-      if (plan.offset) {
-        const [slice] = await fetchCostRanges(props.client, [plan.offset], {
-          signal: token,
-          now: at,
-        });
-        if (token.aborted) return;
-        offset = slice?.providers ?? {};
-      }
-
-      const reuse =
-        plan.buckets.length === windowPlan.buckets.length &&
-        plan.buckets.every((bucket, index) => {
-          const other = windowPlan.buckets[index];
-          return other !== undefined && bucket.from === other.from && bucket.to === other.to;
-        });
-      const [buckets, gateway] = await Promise.all([
-        reuse
-          ? Promise.resolve(totals)
-          : fetchCostRanges(props.client, plan.buckets, { signal: token, now: at }),
-        gatewayPromise,
-      ]);
-      if (token.aborted) return;
-
       setLoaded({
-        at,
-        id: id ?? null,
-        reset: spentAt,
-        start: plan.start,
-        buckets,
-        totals,
-        offset,
-        gateway,
+        at: Date.now(),
+        providers: view.providers ?? [],
+        id: view.providerID ?? null,
+        info: view.info ?? null,
       });
     } catch (cause) {
       if (token.aborted) return;
@@ -579,21 +384,11 @@ export function CostChart(props: { client: StatsClient; active: boolean }) {
     }
   };
 
-  // Everything that changes the fetched slices (window, provider, refresh, or a
-// new/cleared zero mark) loads at once. Edits to `already spent` inside the same
-// cycle do not appear here: they change the value, not the slices, and the
-// series reads them live from the store.
+  // A different provider changes what the server describes, so it reloads.
   const baseKey = createMemo(() =>
     [
       props.active ? "1" : "0",
-      settings.window(),
       settings.selected() ?? "",
-      provider() ?? "",
-      String(
-        provider()
-          ? (settings.lastRecharge(provider()!) ?? settings.spentAt(provider()!) ?? "")
-          : "",
-      ),
       reload(),
     ].join("|"),
   );
@@ -608,8 +403,8 @@ export function CostChart(props: { client: StatsClient; active: boolean }) {
     }),
   );
 
-  // Today's bucket goes stale while the panel stays open; the cache keeps past
-  // days, so a periodic reload only re-reads today.
+  // New readings arrive with every response; a periodic reload keeps the card
+  // current while the panel stays open.
   let timer: ReturnType<typeof setInterval> | undefined;
   createEffect(
     on(
@@ -629,7 +424,6 @@ export function CostChart(props: { client: StatsClient; active: boolean }) {
   });
 
   const retry = (): void => {
-    clearCostCache();
     setReload((value) => value + 1);
   };
 
@@ -650,8 +444,8 @@ export function CostChart(props: { client: StatsClient; active: boolean }) {
             >
               <For each={providers()}>
                 {(entry) => (
-                  <option value={entry.id}>
-                    {entry.id} · {formatCost(entry.cost, locale)}
+                  <option value={entry.providerID}>
+                    {entry.providerID} · {formatCost(entry.spend, locale)}
                   </option>
                 )}
               </For>
@@ -685,13 +479,13 @@ export function CostChart(props: { client: StatsClient; active: boolean }) {
           </div>
         </Show>
 
-        <Show when={loaded() && providers().length === 0}>
+        <Show when={loaded() && gatewayBlocked()}>
           <div class="stats-note">
-            <span>{t("stats.costEmpty")}</span>
+            <span>{t("stats.costGatewayEmpty")}</span>
           </div>
         </Show>
 
-        <Show when={provider()}>
+        <Show when={provider() && !gatewayBlocked()}>
           <div class="stats-cost-kpi">
             <span class="stats-cost-kpi-key">{t("stats.costCurrent")}</span>
             <b class="stats-cost-kpi-value" classList={{ "is-warn": crossed() }}>
@@ -703,30 +497,6 @@ export function CostChart(props: { client: StatsClient; active: boolean }) {
               {summary()}
             </span>
           </div>
-
-          <Show when={anchorNote()}>
-            {(note) => (
-              <div class="stats-note">
-                <span>{note()}</span>
-              </div>
-            )}
-          </Show>
-
-          <Show when={clampedDays()}>
-            {(days) => (
-              <div class="stats-note is-warn">
-                <span>{t("stats.costClamped", days())}</span>
-              </div>
-            )}
-          </Show>
-
-          <Show when={gatewayWarning()}>
-            {(message) => (
-              <div class="stats-note is-warn">
-                <span>{message()}</span>
-              </div>
-            )}
-          </Show>
 
           <div class="stats-chart stats-cost-chart">
             <svg
@@ -922,7 +692,9 @@ export function CostChart(props: { client: StatsClient; active: boolean }) {
           </div>
 
           <div class="stats-cost-footer">
-            <span class="stats-cost-average">{averageLabel()}</span>
+            <span class="stats-cost-average">
+              {hasRate() ? averageLabel() : t("stats.costWaiting")}
+            </span>
             <span class="stats-spacer" />
             <div class="stats-cost-legend">
               <span class="stats-cost-legend-item">
@@ -941,19 +713,6 @@ export function CostChart(props: { client: StatsClient; active: boolean }) {
                   {t("stats.costLegendLimit")}
                 </span>
               </Show>
-            </div>
-          </div>
-
-          <div class="stats-cost-fields">
-            <span class="stats-cost-field-value">{configSummary()}</span>
-            <span class="stats-spacer" />
-            <div class="stats-cost-actions">
-              <ctx.ui.Button size="small" variant="ghost" onClick={openConfig}>
-                {t("stats.costConfigure")}
-              </ctx.ui.Button>
-              <ctx.ui.Button size="small" variant="neutral" onClick={openRenew}>
-                {t("stats.costRechargeAction")}
-              </ctx.ui.Button>
             </div>
           </div>
 

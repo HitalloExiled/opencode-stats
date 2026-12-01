@@ -52,10 +52,11 @@ src/
   metrics.ts             # métricas puras da transcrição
   history.ts             # ring buffer/escala/paths (puro)
   format.ts              # formatação locale-aware
-  gateway.ts             # gasto da chave no gateway LiteLLM (só servidor)
+  gateway.ts             # gasto da chave vindo das respostas do provider (só servidor)
+  spend-store.ts         # persistência throttled da série de gasto no ctx.storage
   gui.tsx                # Plugin.define da GUI (./gui-experimental)
   gui/
-    contract.ts          # StatsRpc + tipos PromptPart/PromptCapture/ObservabilityStatus/GatewayInfo
+    contract.ts          # StatsRpc + tipos PromptPart/PromptCapture/ObservabilityStatus/GatewayView
     setup.tsx            # Panel (abas stats/prompt) + Command + MenuItem
     stats.tsx            # aba Estatísticas
     prompt.tsx           # aba System prompt
@@ -63,10 +64,8 @@ src/
     gauge.tsx            # gauge SVG semicircular
     chart.tsx            # gráfico de linha/área SVG
     context-chart.tsx    # crescimento do contexto + checkpoints
-    cost-chart.tsx       # custo por provider + projeção + limite
-    cost-config.tsx      # modal de configuração (valida e grava no save)
-    cost-source.ts       # custo por fatia/provider via session.stats + cache
-    cost-settings.ts     # recarga, limite, já gasto e janela persistidos (global)
+    cost-chart.tsx       # série real da chave + projeção + limite
+    cost-settings.ts     # provider selecionado persistido (global)
     header.tsx           # Slot session.header
     i18n.ts              # PT-BR + EN-US
 test/                    # bun:test das funções puras
@@ -75,11 +74,21 @@ test/                    # bun:test das funções puras
 ## Servidor
 
 - `index.ts` registra `ctx.session.hook("context", ...)`,
-  `ctx.session.hook("compaction", ...)` e `ctx.rpc.register(StatsRpc, handlers)`;
+  `ctx.session.hook("compaction", ...)`, `ctx.session.hook("http.request", ...)`,
+  `ctx.session.hook("http.response", ...)` e `ctx.rpc.register(StatsRpc, handlers)`;
   o teardown descarta as assinaturas. A compactação **não** dispara o hook
   `context`: ela usa o hook `compaction`, então os dois precisam capturar. Se o
   evento de compactação já trouxer `result` (outro plugin forneceu o resumo),
-  não há request e a captura é ignorada.
+  não há request e a captura é ignorada. `http.request` só carimba
+  `performance.now()` no objeto `Request` (a mesma instância chega aos dois
+  hooks, verificado em execução) num `WeakMap`; `http.response` alimenta a
+  captura de spend do gateway (`runtime.capture`), lendo dois cabeçalhos e
+  passando o carimbo — duas sessões podem responder fora de ordem, e o carimbo
+  faz a resposta de um request mais antigo perder mesmo que traga um número
+  maior (leitura anterior a um reset do budget). Sem o carimbo, valem só as
+  regras de valor.
+  Um servidor recém-iniciado só passa a ver a captura depois da primeira
+  resposta; uma sessão já aberta continua na geração antiga até recarregar.
 - O hook **não pode bloquear o caminho do request**: ele só lê
   `event.system.slice()`, `event.agent` e `event.model` e chama
   `runtime.scheduler.enqueue(...)`. Nada de classificação, contagem de bytes ou
@@ -94,37 +103,58 @@ test/                    # bun:test das funções puras
   (default `true`), hidratado de `ctx.storage.get("observability")` e persistido
   com escrita serializada. Desligar limpa o store e a fila; religar retoma no
   próximo request. Um toggle explícito vence uma hidratação tardia.
-- `src/runtime.ts` mantém store, scheduler e observabilidade em
-  `globalThis.__opencodeStatsRuntime__`: um hot reload registra uma RPC nova
-  enquanto uma rota antiga ainda pode servir a janela, e o hook pode pertencer a
-  qualquer geração. O teardown **não** limpa o runtime; só o usuário desliga.
-  Mantenha essa propriedade se refatorar o ciclo de vida.
+- `src/runtime.ts` mantém store, scheduler, observabilidade, captura de spend e
+  `spendStore` em `globalThis.__opencodeStatsRuntime__`: um hot reload registra
+  uma RPC nova enquanto uma rota antiga ainda pode servir a janela, e o hook
+  pode pertencer a qualquer geração. O teardown **não** limpa o runtime; só o
+  usuário desliga e dá o flush final da série. Mantenha essa propriedade se
+  refatorar o ciclo de vida.
 - O runtime tem `RUNTIME_VERSION`: **incremente** ao mudar o formato do store,
-  scheduler ou observability. Sem o bump, o hot reload mantém o objeto antigo e
-  a RPC nova chama métodos que ele não tem (ex.: `peek`). O runtime anterior é
-  descartado e tem store/fila limpos ao trocar de versão.
+  scheduler, observability ou da captura de spend. Sem o bump, o hot reload
+  mantém o objeto antigo e a RPC nova chama métodos que ele não tem (ex.:
+  `peek`). O runtime anterior é descartado e tem store/fila limpos ao trocar de
+  versão.
 - A RPC `opencode.stats/systemPrompt` recebe `{ sessionID, ifNoneMatch? }` e
   devolve `{ status: "missing" }`, `{ status: "unchanged", hash, capturedAt,
   requestCount }` ou `{ status: "capture", capture }`. `observability` devolve o
   status do pipeline e `setObservability({ enabled })` alterna e persiste.
-- `src/gateway.ts` lê o gasto real da chave no gateway do provider
-  (`GET {baseURL}/key/info`), com `baseURL` vindo de
-  `ctx.provider.get({ providerID }).data.settings.baseURL`. A chave é digitada
-  na modal e guardada **no servidor** em `ctx.storage` (`gateway.key.<providerID>`,
-  texto plano); ela **nunca** volta na RPC, que carrega só o spend. As chamadas
-  `gateway` / `setGatewayKey` / `clearGatewayKey` da `StatsRpc` delegam para o
-  serviço: cache de ~30 s por provider, coalescência de fetches concorrentes e
-  geração por provider (trocar/remover a chave invalida um fetch em voo). O
-  parse aceita `info.spend`, `info.max_budget` (null = sem limite),
-  `info.budget_duration` e `info.budget_reset_at` (ISO, epoch em s ou em ms).
-  Falha de rede/5xx/JSON inesperado vira `status:"error"` com `hasKey: true`;
-  401/403 marca `invalidKey`, exceto quando o corpo mostra que a chave é válida e
-  o gateway bloqueia a rota (`allowed_routes`): aí vira `routeBlocked` e a chave
-  continua guardada. Salvar com chave em branco mantém a atual; salvar
-  uma chave nova **valida antes de gravar** (401/403 não grava e devolve
-  `invalid`), e uma falha de rede guarda a chave e devolve `unavailable`.
-  `createGateway` recebe storage, providers, fetch e clock injetados, por isso
-  tem teste puro em `test/gateway.test.ts`.
+- `src/gateway.ts` guarda o gasto real da chave que vem nas **respostas do
+  modelo**: `x-litellm-key-spend` e `x-litellm-key-max-budget`, capturados pelo
+  hook `http.response` do `index.ts` num store por provider
+  (`createSpendCapture`), sem bloquear o request (só `headers.get` e um
+  `Map.set`). `x-litellm-key-spend` é o **total da chave** no caminho de
+  *streaming* (o que o OpenCode usa), alguns segundos/um request atrás; no
+  caminho **não-streaming** o LiteLLM repete o custo da chamada
+  (`x-litellm-response-cost`) nesse mesmo cabeçalho, e um cache miss do proxy
+  devolve `0.0` — os dois casos são ignorados (o segundo faria um request de
+  $0,0002 parecer um reset). **Ordem entre sessões:** o `http.request` carimba o
+  início do request e `record` descarta um registro cujo request começou antes
+  do aceito, então uma resposta atrasada de uma sessão anterior não sobrescreve
+  a atual — nem quando traz um número maior (leitura tirada antes do reset da
+  janela de budget); sem carimbo, valem só as regras de valor (maior valor
+  vence; queda só acima de 50% é reset).
+  **Série amostrada:** além do último valor, cada provider guarda uma série
+  (`SPEND_SERIES_MAX` = 480 pontos): leituras dentro de `minGap` caem no mesmo
+  ponto (a mais nova vence); ao encher, a série descarta um ponto sim/não, o
+  mais novo sempre fica e o `minGap` dobra (piso de 60 s); uma queda acima de
+  50% (reset de budget) zera a série. É essa série que o card desenha — nunca
+  um custo local estimado.
+  **Persistência (`src/spend-store.ts`):** a série vive em memória e é gravada
+  no `ctx.storage` do plugin (chave `spend`, ao lado de `observability`) de
+  forma **throttled** — a primeira leitura grava na hora, depois no máximo uma
+  escrita a cada 5 min, e só se o snapshot mudou. O teardown do plugin chama
+  `flush()`, então reload/quit não perdem nada; um crash perde no máximo os
+  últimos ~5 min de pontos. `bindStorage` hidrata observability e série juntas;
+  uma leitura viva vence o que estava no disco (a hidratação roda em paralelo
+  com o hook).
+  **Não existe chave configurável nem `/key/info`:** a chave da insi carrega
+  `allowed_routes: ["llm_api_routes"]` e toda rota de management responde 403,
+  então o caminho de management foi removido (junto com a modal). O RPC é
+  `gateway({ providerID? })`, que devolve `{ providers, providerID, info }`:
+  `providers` ordenado por gasto (maior primeiro), `providerID` o pedido ou o
+  maior gastador, e `info = { spend, limit, series }` (a GUI nunca vê chave nem
+  storage). Sem nenhuma captura, `{ providers: [] }` e o card mostra o estado
+  vazio.
 - `src/prompt.ts` é puro e não importa nada do runtime do servidor; ele expande
   `metadata.experimental.instructions` e classifica as chaves:
   - `core/instructions` → grupo `added`;
@@ -175,107 +205,54 @@ classificado; documente isso se for adicionar um fallback.
     com `{ location: { directory: session.directory } }`; trate os três
     `status` (`missing`/`unchanged`/`capture`);
   - interruptor: `observability()` / `setObservability({ enabled })`;
-  - custo por provider: `client.session.stats({ from, to, timezone, tools:
-    "none" })` **uma vez por fatia do eixo** (dia local inteiro, o trecho do
-    marco zero até o fim do dia, ou o início de hoje até agora), de
-    `src/gui/cost-source.ts`. Sem `project`, a chamada agrega a **máquina
-    inteira** (validado contra o servidor: a soma por projeto bate com a chamada
-    sem filtro) e `models[]` traz `model.providerID` + `cost`. Nunca leia
-    `opencode.db`. Fatias encerradas antes de hoje ficam em cache permanente; a
-    que alcança hoje expira em `COST_TODAY_TTL_MS` (~30 s); o cache é um LRU de
-    128 chaves `from|to`, independente do provider e do marco zero (o custo de
-    uma fatia não muda com o baseline), limpo no refresh;
-    concorrência limitada a 4 e abort cooperativo (o signal só é checado entre
-    chamadas porque o typecheck do servidor não tem DOM).
+  - custo: **nada de `session.stats`** — o card lê só
+    `client.rpc(StatsRpc).gateway({ providerID? })`. O custo local
+    (`cost-source.ts`) foi removido: a GUI nunca mistura estimativa local com o
+    dinheiro da chave. Nunca leia `opencode.db`.
 - `src/gui/cost-chart.tsx` desenha o card **Custo e projeção** (depois de
-  **Sessão**): eixo X em tempo (não índice), eixo Y em **% do limite** quando há
-  limite positivo (0/50/100/150+, linha de 100%) e em USD quando não há, uso
-  acumulado suavizado (monotone cubic), projeção com inclinação = custo médio
-  diário (`src/cost.ts`, puro), faixa futura hachurada e data do cruzamento. O
-  eixo X marca **hoje** primeiro, depois um checkpoint a cada 10 dias
-  (`COST_TICK_DAYS`, `forecastTicks`) e a **data do hit** (o cruzamento do
-  limite) por último, em destaque mesmo caindo na projeção; cada checkpoint tem
-  um guia tracejado no plot e `fitCheckpoints` (puro) resolve colisão com
-  prioridade hit > hoje > anterior, então a data que responde "quando o saldo
-  acaba" nunca some. O
-  card é **só leitura**: o provider é navegação e continua no cabeçalho, mas
-  todos os campos editáveis — limite, **Já gasto**, **Última recarga** e a
-  janela (10/15/30 dias) — vivem na modal de `src/gui/cost-config.tsx`, aberta
-  por **Configurar** e por **Repus créditos** (esta com a recarga preenchida com
-  agora). Nada é gravado ao digitar: `Salvar` roda `validateCostConfig` sobre o
-  rascunho inteiro e, só se tudo passar, chama `applyConfig` **uma vez**; um erro
-  marca o campo (`parseMoney`: `12,50`/`12.50`/`R$`; `parseRechargeDate`:
-  `dd/mm`, `dd/mm/aaaa` ou ISO, sem data futura), mantém a modal aberta e foca o
-  primeiro inválido. `parseMoney` aceita até **4 casas decimais** (`3,2345`,
-  `3.2345`); sem debounce e sem `COST_SPENT_COMMIT_MS`. **Última recarga** usa o
-  `DateInput` de `opencode-shared/gui` (classe `os-date`, o kit do host só tem
-  `TextInput` de texto): o valor é o dia local em `aaaa-mm-dd`
-  (`formatDateValue`), que `parseRechargeDate` já entende; o instante exato do
-  prefill de "Repus créditos" é preservado enquanto o campo não é tocado.
+  **Sessão**): eixo X em tempo, eixo Y em **% do limite** quando há limite
+  positivo (0/50/100/150+, linha de 100%) e em USD quando não há, curva da
+  **série real da chave** (monotone cubic), projeção com inclinação = média
+  diária medida nos próprios pontos (`src/cost.ts`, puro), faixa futura
+  hachurada e data do cruzamento. O eixo X marca **hoje** primeiro, depois um
+  checkpoint a cada 10 dias (`COST_TICK_DAYS`, `forecastTicks`) e a **data do
+  hit** (o cruzamento do limite) por último, em destaque mesmo caindo na
+  projeção; cada checkpoint tem um guia tracejado no plot e `fitCheckpoints`
+  (puro) resolve colisão com prioridade hit > hoje > anterior, então a data que
+  responde "quando o saldo acaba" nunca some. O
+  card é **só leitura** e o dinheiro vem das **respostas do provider**: o total é
+  o `spend` da chave e o limite o `max_budget` — não há campo manual de limite,
+  "já gasto", "última recarga", janela configurável nem chave do gateway. O
+  provider é a única navegação, no cabeçalho, e a lista vem da captura
+  ordenada por gasto. O eixo começa no **primeiro ponto da série** (limitado a
+  90 dias atrás, `COST_AXIS_MAX_DAYS`); não existe janela fixa.
   O estado persiste em `src/gui/cost-settings.ts`, um store **global**
-  (`ctx.storage.store`) com um registro por provider. O `costSettingsFor` mantém
-  uma cópia **autoritativa** em `createSignal` e escreve no store com `set(...)`
-  (valor inteiro, não `update` aninhado): o `.value` do store não re-renderizava
-  os memos depois de um `update`. A semeadura do store só acontece uma vez,
-  quando `ready()` fica verdadeiro, e nunca sobrescreve uma edição feita antes.
-  **Última recarga ancora o ciclo:** `start = lastRecharge` (fallback `spentAt`
-  legado, depois o início da janela), limitado a `agora − 90 dias` — uma recarga
-  mais antiga recorta o eixo e o card avisa "recarga há N dias". `costRanges`
-  devolve o eixo começando nele (com o gasto intermediário num `offset` somado
-  ao baseline quando o início cai antes da janela). **Já gasto** é o **total
-  gasto no ciclo** (no instante da recarga, normalmente 0); sem recarga e sem
-  valor anterior, o número digitado é o **total agora** e vira um degrau sobre a
-  janela medida — **não** carimba `spentAt = agora`, senão o eixo começaria no
-  save e esconderia todo o histórico anterior. Sem o total desenhado à mão (card
-  ainda não carregado), cai no comportamento antigo e carimba o marco.
-  `applyConfig` decide tudo
-  de uma vez: recarga nova (ou alterada) vira `lastRecharge = spentAt = data`, o
-  valor digitado vira baseline sem degrau e os ajustes anteriores são podados —
-  um campo não editado não carrega o total do ciclo anterior para o novo;
-  recarga igual com valor diferente trata o valor digitado como **total
-  corrente**: grava **um** ajuste `{ at: agora, delta = digitado − total
-  desenhado, seen = total desenhado − ajustes anteriores }` e move `spent` pelo
-  mesmo delta, então o baseline do marco não
-  muda e o card pousa exatamente no valor digitado; só limite/janela é patch
-  direto; limpar **Já gasto** apaga valor, marco e ajustes. **Migração:** um save
-  descarta os ajustes gravados antes de `seen` existir (foram calculados contra o
-  `spent` armazenado, não contra o total desenhado, e desenhavam degraus que o
-  card nunca mostrou); como o fim da série é `spent + medido` com ou sem eles, o
-  total não muda e o histórico legado deixa de dobrar a curva.
-  A média divide pelo tempo decorrido desde o início do eixo (piso de 1 dia);
-  sem marco, pela janela. O cruzamento do limite parte do total corrente
-  (`baseline + total + ajustes`) e o fim do eixo vem de `axisEnd`: cruzamento
-  + 3 dias (teto de 90) ou, sem cruzamento, hoje + 30 dias. `baselineAtMark` e
-  `applyCostAdjustments` mantêm os valores anteriores à edição intactos e
-  inserem um degrau no instante do save — inclusive quando o save acontece
-  depois do último ponto medido (o degrau é anexado ao fim da série, então a
-  edição aparece sem esperar o próximo fetch); a inclinação do forecast continua
-  sendo o custo médio **medido** (edições externas não inflam a média). O resumo do
-  card (`saldo acaba em ~data`, `não acaba no horizonte`, `limite já atingido`,
-  `sem limite`) e o recap dos valores ficam no rodapé, junto da legenda
-  Uso/Forecast/Limite. Só criar/limpar/alterar a recarga (mudança de
-  `lastRecharge`/`spentAt`) recarrega as fatias; o cache **não** depende do
-  baseline.
-  **Gateway (opcional):** o `load` chama `gateway({ providerID })` em paralelo
-  com as fatias; a resposta nunca derruba o card (uma exceção vira `null` e cai
-  no manual). Com `status:"ok"`, `gatewayCycle` (`src/cost.ts`, puro) dobra o
-  `gatewayBase`/`gatewayResetAt` guardados no settings: o total desenhado é
-  `spend − base`, o limite é `max_budget − base` (ou `max_budget` quando
-  `budget_reset_at` mudou ou o spend ficou abaixo da base) e a curva parte de
-  `base`. A série é fechada no spend da chave com um degrau no instante do
-  fetch, porque o gateway pode incluir gasto que esta máquina não mediu; os
-  ajustes manuais são ignorados nesse modo. **Repus créditos** captura o spend
-  e o `resetsAt` do gateway como base do ciclo novo (`applyConfig` com
-  `gateway`); **Configurar** só move a base quando a recarga muda, e limpar a
-  recarga a zera. Com `status:"missingKey"` o manual segue normal; com
-  `status:"error"` e `hasKey` o card mostra um aviso discreto (`invalidKey` ou a
-  mensagem) e usa o manual. O `onSaved` da modal re-dispara o `load`.
+  (`ctx.storage.store`) com `selected`. O `costSettingsFor` mantém uma cópia
+  **autoritativa** em `createSignal` e escreve no store com `set(...)` (valor
+  inteiro, não `update` aninhado): o `.value` do store não re-renderizava os
+  memos depois de um `update`. A semeadura do store só acontece uma vez, quando
+  `ready()` fica verdadeiro, e nunca sobrescreve uma edição feita antes.
+  A curva é **exatamente a série capturada**: nada é somado nem subtraído, então
+  a ponta coincide com o KPI e não há degrau artificial mesmo com outro cliente
+  na mesma chave. A média é `sampledDailyCost` = `(último − primeiro) / max(1h,
+  trecho entre eles)` (`COST_RATE_MIN_DAYS`): uma série recém-nascida projeta a
+  taxa real em vez de zero, e um trecho de segundos não vira um dia inteiro; com
+  menos de dois pontos o rodapé diz "aguardando outra leitura" e não há
+  projeção. O cruzamento do
+  limite parte do total da chave (`spend`) e o fim do eixo vem de `axisEnd`:
+  cruzamento + 3 dias (teto de 90) ou, sem cruzamento, hoje + 30 dias. O resumo
+  (`saldo acaba em ~data`, `não acaba no horizonte`, `limite já atingido`, `sem
+  limite`) fica no KPI, junto do custo atual; a média e a legenda
+  Uso/Forecast/Limite ficam no rodapé.
+  **Sem série ainda:** o card mostra um **estado vazio** curto
+  (`stats.costGatewayEmpty`) e nenhum botão; não há o que configurar. Uma
+  exceção do RPC vira `null` e cai no mesmo estado vazio.
   O SVG é medido **no próprio `<section class="stats-card">`**, que é sempre
   renderizado — nunca dentro do `<Show when={provider()}>` condicional, senão o
   `ResizeObserver` montado no `onMount` não acha o host (os dados chegam depois)
   e o SVG de 360 px é esticado até a largura do card por
   `preserveAspectRatio="none"`. O fetch só roda com o painel visível e a
-  observabilidade ligada; o botão de refresh limpa o cache.
+  observabilidade ligada; o botão de refresh relê o RPC.
 - `src/gui/observability.ts` guarda o status do interruptor em um signal de
   módulo, compartilhado por `StatsView`, `StatsStrip` e `PromptView` (o estado é
   global ao processo). Não mantenha cópia local em cada componente.

@@ -1,10 +1,10 @@
 /**
  * Server-side RPC handlers for the Stats panel.
  *
- * The system prompt, the observability switch and the cost gateway cross the
- * RPC: the composed prompt is built by the server and cannot be reconstructed
- * in the window, the switch has to gate the server hook, and the gateway key is
- * stored on the server and never returns to the window. All metrics stay in the
+ * The system prompt, the observability switch and the key spend cross the RPC:
+ * the composed prompt is built by the server and cannot be reconstructed in the
+ * window, the switch has to gate the server hook, and the spend header is only
+ * seen by the server's `http.response` hook. All other metrics stay in the
  * window.
  */
 
@@ -12,10 +12,10 @@ import type { RpcHandlers } from "@opencode/plugin/promise/rpc";
 
 import {
   StatsRpc,
+  type GatewayView,
   type ObservabilityStatus,
   type PromptResult,
 } from "./gui/contract.js";
-import type { Gateway } from "./gateway.js";
 import type { StatsRuntime } from "./runtime.js";
 
 function status(runtime: StatsRuntime): ObservabilityStatus {
@@ -35,10 +35,7 @@ function status(runtime: StatsRuntime): ObservabilityStatus {
   };
 }
 
-export function createRpcHandlers(
-  runtime: StatsRuntime,
-  gateway: Gateway,
-): RpcHandlers<typeof StatsRpc> {
+export function createRpcHandlers(runtime: StatsRuntime): RpcHandlers<typeof StatsRpc> {
   return {
     systemPrompt: async (input): Promise<PromptResult> => {
       const sessionID = String(input.sessionID);
@@ -63,9 +60,34 @@ export function createRpcHandlers(
       await runtime.observability.setEnabled(Boolean(input.enabled));
       return status(runtime);
     },
-    gateway: async (input) => gateway.query(String(input.providerID)),
-    setGatewayKey: async (input) =>
-      gateway.setKey(String(input.providerID), String(input.key)),
-    clearGatewayKey: async (input) => gateway.clearKey(String(input.providerID)),
+    gateway: async (input): Promise<GatewayView> => {
+      // The picker ranks by the key's own total, so the order is the gateway's
+      // money, not a local estimate.
+      const providers = runtime.capture
+        .providers()
+        .flatMap((providerID) => {
+          const snapshot = runtime.capture.read(providerID);
+          if (!snapshot) return [];
+          return [{ providerID, spend: snapshot.spend, limit: snapshot.limit }];
+        })
+        .sort((a, b) => b.spend - a.spend || a.providerID.localeCompare(b.providerID));
+      if (providers.length === 0) return { providers };
+
+      const wanted = input.providerID === undefined ? undefined : String(input.providerID);
+      const id = providers.some((entry) => entry.providerID === wanted)
+        ? wanted!
+        : providers[0]!.providerID;
+      const snapshot = runtime.capture.read(id);
+      if (!snapshot) return { providers };
+      return {
+        providers,
+        providerID: id,
+        info: {
+          spend: snapshot.spend,
+          limit: snapshot.limit,
+          series: snapshot.series,
+        },
+      };
+    },
   };
 }

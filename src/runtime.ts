@@ -12,20 +12,26 @@
  */
 
 import { createCaptureStore, type CaptureStore } from "./capture.js";
+import { createSpendCapture, type SpendCapture } from "./gateway.js";
 import {
   createObservability,
   type Observability,
   type ObservabilityStorage,
 } from "./observability.js";
 import { createCaptureScheduler, type CaptureScheduler } from "./scheduler.js";
+import { createSpendStore, type SpendStore } from "./spend-store.js";
 
 export type StatsRuntime = {
-  /** Bump when the store/scheduler/observability shape changes. */
+  /** Bump when the store/scheduler/observability/capture shape changes. */
   readonly version: number;
   readonly store: CaptureStore;
   readonly scheduler: CaptureScheduler;
   readonly observability: Observability;
-  /** Binds the current setup's storage handle and re-reads the persisted switch. */
+  /** Key spend and its sampled series, from the provider's responses. */
+  readonly capture: SpendCapture;
+  /** Throttled persistence of `capture`, so the curve survives restarts. */
+  readonly spendStore: SpendStore;
+  /** Binds the current setup's storage handle and re-reads what it holds. */
   bindStorage(storage: ObservabilityStorage | undefined): Promise<void>;
 };
 
@@ -35,7 +41,7 @@ const KEY = "__opencodeStatsRuntime__" as const;
  * shape must replace the instance: otherwise new handlers call methods the old
  * store never had (e.g. `peek`). Bump this whenever that contract changes.
  */
-export const RUNTIME_VERSION = 3;
+export const RUNTIME_VERSION = 6;
 
 type Globals = typeof globalThis & {
   __opencodeStatsRuntime__?: StatsRuntime;
@@ -54,21 +60,25 @@ export function statsRuntime(): StatsRuntime {
 
   const store = createCaptureStore();
   const scheduler = createCaptureScheduler({ store });
+  const capture = createSpendCapture();
   let storage: ObservabilityStorage | undefined;
   const observability = createObservability({
     storage: () => storage,
     store,
     scheduler,
   });
+  const spendStore = createSpendStore({ capture, storage: () => storage });
 
   const runtime: StatsRuntime = {
     version: RUNTIME_VERSION,
     store,
     scheduler,
     observability,
+    capture,
+    spendStore,
     async bindStorage(next) {
       storage = next;
-      await observability.hydrate();
+      await Promise.all([observability.hydrate(), spendStore.hydrate()]);
     },
   };
   globals[KEY] = runtime;
