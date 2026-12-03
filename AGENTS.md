@@ -288,7 +288,7 @@ classificado; documente isso se for adicionar um fallback.
   escala do gauge só
   cresce (`niceScale`); o eixo Y do gráfico é dinâmico (`chartScale`), calculado
   a partir do pico e da média das amostras **dentro da janela exibida** (Turno
-  ou janela deslizante 5m/15m/30m), então os rótulos precisam ser reativos.
+  ou janela deslizante 1m/5m/15m/30m), então os rótulos precisam ser reativos.
   A janela deslizante combina os pontos exatos de todos os passos com as
   amostras ao vivo do turno atual (ordenado, com o passo logo após o ao vivo em
   caso de empate), de modo que a borda direita avança enquanto o agente está

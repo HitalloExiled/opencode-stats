@@ -2,7 +2,7 @@
  * Line + area chart for the tok/s history.
  *
  * The turn range spans the whole current/last turn; the session range draws a
- * sliding window of the last 5, 15 or 30 minutes, mixing the exact point of
+ * sliding window of the last 1, 5, 15 or 30 minutes, mixing the exact point of
  * every completed step with the live samples of the current turn, so the window
  * keeps running while the agent is active (prefill and tool wait included). The
  * domain spans the samples that are present in the window (or the whole series
@@ -29,10 +29,11 @@ import {
 import { useLocale, useT } from "./i18n";
 import chartCss from "./chart.scss?inline";
 
-export type ChartRange = "turn" | "5m" | "15m" | "30m";
+export type ChartRange = "turn" | "1m" | "5m" | "15m" | "30m";
 
 /** Minutes spanned by each sliding window, keyed by its range label. */
 const WINDOW_MINUTES: Record<Exclude<ChartRange, "turn">, number> = {
+  "1m": 1,
   "5m": 5,
   "15m": 15,
   "30m": 30,
@@ -162,6 +163,13 @@ export function RateChart(props: {
               onClick={() => props.onRange("turn")}
             >
               {t("stats.turnRange")}
+            </button>
+            <button
+              type="button"
+              classList={{ "is-active": props.range === "1m" }}
+              onClick={() => props.onRange("1m")}
+            >
+              {t("stats.window1m")}
             </button>
             <button
               type="button"
