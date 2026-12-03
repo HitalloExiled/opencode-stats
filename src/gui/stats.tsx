@@ -181,10 +181,12 @@ export function StatsView(props: { session: MountedSession }) {
       setNow(time);
       const turn = lastTurn();
       const last = turn?.assistants[turn.assistants.length - 1];
-      if (!last || last.time.completed !== undefined) return;
-      const rate = tracker.update(last, time);
+      // Keep sampling while the agent is active so the window keeps running
+      // through prefill and tool wait: the rate is the interval rate, the held
+      // rate (prefill) or zero (tool wait).
+      const rate = last ? tracker.update(last, time) : tracker.lastValue ?? 0;
       if (rate === undefined) return;
-      buffer.push({ t: time, value: rate, kind: "live", stepID: String(last.id) });
+      buffer.push({ t: time, value: rate, kind: "live", stepID: last ? String(last.id) : undefined });
       setLiveSamples(buffer.values());
     }, 333);
     onCleanup(() => clearInterval(timer));
@@ -764,6 +766,7 @@ export function StatsView(props: { session: MountedSession }) {
           <RateChart
             turnSamples={turnSamples()}
             sessionSamples={sessionSamples()}
+            liveSamples={liveSamples()}
             live={running()}
             range={range()}
             onRange={setRange}

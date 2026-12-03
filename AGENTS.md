@@ -282,16 +282,24 @@ classificado; documente isso se for adicionar um fallback.
   de intervalo (tokens do último intervalo ÷ o intervalo) via `LiveRateTracker`
   (`src/live-rate.ts`): em prefill a última taxa é mantida e a linha do gráfico
   fica plana em vez de cair; quando o agente espera um tool (`running`) a taxa
-  cai para zero. O ponto exato entra quando o passo completa. A escala do gauge só
+  cai para zero. O sampler empurra uma amostra ao vivo a cada tick enquanto o
+  agente está ativo — inclusive em prefill e em espera de tool — para a janela
+  nunca congelar no último valor; o ponto exato entra quando o passo completa. A
+  escala do gauge só
   cresce (`niceScale`); o eixo Y do gráfico é dinâmico (`chartScale`), calculado
   a partir do pico e da média das amostras **dentro da janela exibida** (Turno
   ou janela deslizante 15m/30m/1h), então os rótulos precisam ser reativos.
-  O gráfico da janela mantém um clock próprio de ~3 Hz (o `now` do painel só
-  ticka com `running`), então a janela deslisa mesmo com a sessão ociosa. O
-  domínio se adapta às amostras presentes na janela (`windowDomain`), como no
-  turno, para que períodos de ociosidade não deixem espaço vazio no eixo X; o
-  rótulo do eixo X esquerdo mostra o horário local do início da janela
-  (`formatClock`).
+  A janela deslizante combina os pontos exatos de todos os passos com as
+  amostras ao vivo do turno atual (ordenado, com o passo logo após o ao vivo em
+  caso de empate), de modo que a borda direita avança enquanto o agente está
+  ativo. O gráfico da janela mantém um clock próprio de ~3 Hz (o `now` do
+  painel só ticka com `running`), então a janela deslisa mesmo com a sessão
+  ociosa. O domínio se adapta às amostras presentes na janela (`windowDomain`),
+  como no turno, para que períodos de ociosidade não deixem espaço vazio no
+  eixo X; o rótulo do eixo X esquerdo mostra o horário local do início da
+  janela (`formatClock`). A faixa do cabeçalho (`header.tsx`) também mantém a
+  taxa a cada tick (mantida em prefill, zero em espera de tool) em vez de
+  congelar no último valor.
 - O gráfico de crescimento do contexto (`src/gui/context-chart.tsx`) usa um
   ponto por request da timeline (`input + cache.read + cache.write`) e desenha
   uma linha vertical em cada compactação `completed` — checkpoint visual, sem

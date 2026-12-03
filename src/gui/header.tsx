@@ -55,8 +55,9 @@ export function StatsStrip(props: { session: MountedSession; active: boolean }) 
       setNow(time);
       const turn = lastTurn();
       const last = turn?.assistants[turn.assistants.length - 1];
-      if (!last || last.time.completed !== undefined) return;
-      tracker.update(last, time);
+      // Keep updating through prefill and tool wait so the strip shows the
+      // held rate or zero instead of a stale value.
+      if (last) tracker.update(last, time);
     }, 167);
     onCleanup(() => clearInterval(timer));
   });
