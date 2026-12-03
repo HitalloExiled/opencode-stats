@@ -105,12 +105,16 @@ symlink, instala as dependências e compila o bundle da GUI.
   cai na projeção; cada um tem um guia vertical tracejado no plot e, em colisão,
   o hit vence hoje. O eixo Y é **% do limite** quando há limite positivo
   (0/50/100/150, com a linha de 100%) ou **USD acumulado** quando não há. A
-  **projeção** parte de hoje com inclinação igual à **média diária medida**
-  entre os próprios pontos (o trecho medido tem piso de 1 hora, para uma série
-  recém-nascida não projetar zero; com menos de dois pontos não há projeção) e vai até o **cruzamento do limite** (+3 dias, teto de 90) ou, sem
+  **projeção** parte de hoje com inclinação igual à **taxa das últimas 24 h**
+  medida entre os próprios pontos: a âncora é a última leitura até a borda da
+  janela (`rateWindow`), uma série mais nova usa o próprio início, e o trecho
+  tem piso de 1 hora para uma série recém-nascida não projetar zero. Com menos
+  de dois pontos não há projeção; com série madura e nenhum gasto na janela, o
+  rodapé diz "sem gasto nas últimas 24 h". A linha vai até o **cruzamento do
+  limite** (+3 dias, teto de 90) ou, sem
   cruzamento, até hoje + 30 dias. O resumo (`saldo acaba em ~data`, `não acaba
   no horizonte`, `limite já atingido`, `sem limite`) fica no topo, junto do
-  custo atual; o rodapé mostra a **média %/dia** e a legenda
+  custo atual; o rodapé mostra a **média 24 h em %/dia** e a legenda
   Uso/Forecast/Limite. O SVG é redesenhado na largura medida do card (sem
   esticar) e acompanha o redimensionamento da janela. O eixo começa no primeiro
   ponto da série (limitado a 90 dias atrás), então não há janela fixa.

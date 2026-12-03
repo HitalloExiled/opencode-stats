@@ -223,8 +223,9 @@ classificado; documente isso se for adicionar um fallback.
 - `src/gui/cost-chart.tsx` desenha o card **Custo e projeção** (depois de
   **Sessão**): eixo X em tempo, eixo Y em **% do limite** quando há limite
   positivo (0/50/100/150+, linha de 100%) e em USD quando não há, curva da
-  **série real da chave** (monotone cubic), projeção com inclinação = média
-  diária medida nos próprios pontos (`src/cost.ts`, puro), faixa futura
+  **série real da chave** (monotone cubic), projeção com inclinação = taxa das
+  **últimas 24 h** medida nos próprios pontos (`rateWindow`/`sampledDailyCost`,
+  `src/cost.ts`, puro), faixa futura
   hachurada e data do cruzamento. O eixo X marca **hoje** primeiro, depois um
   checkpoint a cada 10 dias (`COST_TICK_DAYS`, `forecastTicks`) e a **data do
   hit** (o cruzamento do limite) por último, em destaque mesmo caindo na
@@ -245,10 +246,14 @@ classificado; documente isso se for adicionar um fallback.
   `ready()` fica verdadeiro, e nunca sobrescreve uma edição feita antes.
   A curva é **exatamente a série capturada**: nada é somado nem subtraído, então
   a ponta coincide com o KPI e não há degrau artificial mesmo com outro cliente
-  na mesma chave. A média é `sampledDailyCost` = `(último − primeiro) / max(1h,
-  trecho entre eles)` (`COST_RATE_MIN_DAYS`): uma série recém-nascida projeta a
-  taxa real em vez de zero, e um trecho de segundos não vira um dia inteiro; com
-  menos de dois pontos o rodapé diz "aguardando outra leitura" e não há
+  na mesma chave. A taxa é a **das últimas 24 h** (`rateWindow`,
+  `COST_RATE_WINDOW_MS`): a âncora é a última leitura até a borda da janela (uma
+  série mais nova usa o próprio início) e a inclinação é `sampledDailyCost` =
+  `(último − âncora) / max(1h, trecho)` (`COST_RATE_MIN_DAYS`) — ociosidade
+  dentro da janela conta como gasto zero, um trecho de segundos não vira um dia
+  inteiro e uma mudança de ritmo aparece em vez de diluir no histórico inteiro.
+  Com menos de dois pontos o rodapé diz "aguardando outra leitura"; com série
+  madura e nenhum gasto dentro da janela, "sem gasto nas últimas 24 h" e sem
   projeção. O cruzamento do
   limite parte do total da chave (`spend`) e o fim do eixo vem de `axisEnd`:
   cruzamento + 3 dias (teto de 90) ou, sem cruzamento, hoje + 30 dias. O resumo

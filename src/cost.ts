@@ -61,6 +61,37 @@ export function averageDailyCost(total: number, days: number): number {
 /** Shortest stretch the measured rate is projected from: one hour. */
 export const COST_RATE_MIN_DAYS = 1 / 24;
 
+/** Width of the window the projection rate is measured over: one day. */
+export const COST_RATE_WINDOW_MS = 24 * 3_600_000;
+
+/**
+ * The stretch the projection rate is measured over: the readings of the last
+ * `windowMs`, anchored on the last reading at or before that edge (so the
+ * delta covers the window instead of starting mid-way). A series younger than
+ * the window anchors on its own first reading.
+ *
+ * `undefined` when there is no stretch to measure — fewer than two distinct
+ * instants, e.g. the whole series is older than the window (an idle key).
+ * Idle time inside the window is part of the stretch on purpose: it spends
+ * nothing, which is exactly what "when does the balance run out" needs.
+ */
+export function rateWindow(
+  points: readonly CostPoint[],
+  now: number,
+  windowMs: number = COST_RATE_WINDOW_MS,
+): { first: CostPoint; last: CostPoint } | undefined {
+  const last = points[points.length - 1];
+  if (!last || !Number.isFinite(now) || !Number.isFinite(windowMs)) return undefined;
+  const edge = now - Math.max(0, windowMs);
+  let anchor = points[0]!;
+  for (const point of points) {
+    if (point.t > edge) break;
+    anchor = point;
+  }
+  if (anchor.t >= last.t) return undefined;
+  return { first: anchor, last };
+}
+
 /**
  * Daily rate the readings show: the spend they gained over the stretch they
  * cover. The stretch is floored at an hour, so two responses a few seconds

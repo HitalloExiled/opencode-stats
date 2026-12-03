@@ -23,6 +23,7 @@ import {
   percentOf,
   percentScale,
   projectionSeries,
+  rateWindow,
   sampledDailyCost,
 } from "../src/cost";
 
@@ -69,6 +70,61 @@ describe("sampledDailyCost", () => {
     expect(
       sampledDailyCost({ t: Number.NaN, value: 10 }, { t: at(1), value: 12 }),
     ).toBe(0);
+  });
+});
+
+describe("rateWindow", () => {
+  const now = at(2026, 12, 3, 12);
+  const hoursAgo = (hours: number, value: number) => ({ t: now - hours * 3_600_000, value });
+
+  test("a series younger than the window anchors on its first reading", () => {
+    const span = rateWindow([hoursAgo(5, 2), hoursAgo(1, 3)], now);
+    expect(span).toEqual({ first: hoursAgo(5, 2), last: hoursAgo(1, 3) });
+    // $1 in four hours.
+    expect(sampledDailyCost(span!.first, span!.last)).toBeCloseTo(6, 6);
+  });
+
+  test("a longer series starts at the last reading before the edge", () => {
+    const points = [
+      hoursAgo(96, 1),
+      hoursAgo(72, 2),
+      hoursAgo(48, 4),
+      hoursAgo(26, 6),
+      hoursAgo(20, 7),
+      hoursAgo(4, 9),
+      hoursAgo(1, 10),
+    ];
+    const span = rateWindow(points, now)!;
+    // One sample before the edge is intentional: the measured stretch covers
+    // the window instead of starting mid-way.
+    expect(span.first.value).toBe(6);
+    expect(span.last.value).toBe(10);
+    // $4 over the 25 hours the anchor covers.
+    expect(sampledDailyCost(span.first, span.last)).toBeCloseTo(4 / (25 / 24), 6);
+  });
+
+  test("keeps the reading exactly on the edge as the anchor", () => {
+    const span = rateWindow([hoursAgo(48, 4), hoursAgo(24, 6), hoursAgo(1, 8)], now);
+    expect(span?.first.value).toBe(6);
+  });
+
+  test("idle time inside the window spends nothing", () => {
+    // Twelve hours without a response: the delta is the spend around it.
+    const span = rateWindow([hoursAgo(23, 10), hoursAgo(12, 10), hoursAgo(1, 13)], now)!;
+    expect(sampledDailyCost(span.first, span.last)).toBeCloseTo(3 / (22 / 24), 6);
+  });
+
+  test("a key quiet for the whole window has no rate", () => {
+    expect(rateWindow([hoursAgo(72, 1), hoursAgo(30, 5)], now)).toBeUndefined();
+  });
+
+  test("needs two distinct instants", () => {
+    expect(rateWindow([], now)).toBeUndefined();
+    expect(rateWindow([hoursAgo(5, 2)], now)).toBeUndefined();
+    expect(
+      rateWindow([{ t: now, value: 2 }, { t: now, value: 3 }], now),
+    ).toBeUndefined();
+    expect(rateWindow([hoursAgo(5, 2), hoursAgo(1, 3)], Number.NaN)).toBeUndefined();
   });
 });
 

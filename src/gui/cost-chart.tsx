@@ -43,6 +43,7 @@ import {
   percentOf,
   percentScale,
   projectionSeries,
+  rateWindow,
   sampledDailyCost,
   type PlotPoint,
 } from "../cost";
@@ -132,19 +133,29 @@ export function CostChart(props: { active: boolean }) {
 
   const current = createMemo(() => cycle()?.spent ?? 0);
 
+  /** Readings the card has; two of them are the minimum for a slope. */
+  const readings = createMemo(() => series()?.points.length ?? 0);
+
   /**
-   * Rate the key itself shows: the spend it gained over the stretch it was
-   * sampled. The stretch has a one-hour floor (see `sampledDailyCost`), so a
-   * series minutes old still has a slope instead of projecting zero.
+   * Stretch the projection is measured over: the readings of the last 24 hours
+   * (`rateWindow`), so a change of pace shows up instead of being averaged into
+   * the whole history. A younger series uses what it has; a key that spent
+   * nothing inside the window has no stretch at all.
+   */
+  const rateSpan = createMemo(() => rateWindow(series()?.points ?? [], now()));
+
+  /**
+   * Rate the key itself shows over that stretch. The stretch has a one-hour
+   * floor (see `sampledDailyCost`), so a series minutes old still has a slope
+   * instead of projecting zero.
    */
   const average = createMemo(() => {
-    const points = series()?.points ?? [];
-    if (points.length < 2) return 0;
-    return sampledDailyCost(points[0]!, points[points.length - 1]!);
+    const span = rateSpan();
+    return span ? sampledDailyCost(span.first, span.last) : 0;
   });
 
-  /** A projection needs two readings; one point has no slope. */
-  const hasRate = createMemo(() => (series()?.points.length ?? 0) >= 2);
+  /** A projection needs a slope: two readings inside the window. */
+  const hasRate = createMemo(() => rateSpan() !== undefined);
 
   const limit = createMemo(() => cycle()?.limit);
 
@@ -692,8 +703,15 @@ export function CostChart(props: { active: boolean }) {
           </div>
 
           <div class="stats-cost-footer">
-            <span class="stats-cost-average">
-              {hasRate() ? averageLabel() : t("stats.costWaiting")}
+            <span
+              class="stats-cost-average"
+              title={hasRate() ? t("stats.costAverageHint") : undefined}
+            >
+              {hasRate()
+                ? averageLabel()
+                : readings() >= 2
+                  ? t("stats.costAverageIdle")
+                  : t("stats.costWaiting")}
             </span>
             <span class="stats-spacer" />
             <div class="stats-cost-legend">
