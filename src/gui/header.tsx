@@ -57,7 +57,7 @@ export function StatsStrip(props: { session: MountedSession; active: boolean }) 
       const last = turn?.assistants[turn.assistants.length - 1];
       if (!last || last.time.completed !== undefined) return;
       tracker.update(last, time);
-    }, 500);
+    }, 167);
     onCleanup(() => clearInterval(timer));
   });
 

@@ -62,7 +62,7 @@ export function RateChart(props: {
   // session is running, so the chart keeps its own to stay live when idle.
   const [now, setNow] = createSignal(Date.now());
   createEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 1000);
+    const timer = setInterval(() => setNow(Date.now()), 333);
     onCleanup(() => clearInterval(timer));
   });
 

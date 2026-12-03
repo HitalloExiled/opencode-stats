@@ -186,7 +186,7 @@ export function StatsView(props: { session: MountedSession }) {
       if (rate === undefined) return;
       buffer.push({ t: time, value: rate, kind: "live", stepID: String(last.id) });
       setLiveSamples(buffer.values());
-    }, 1000);
+    }, 333);
     onCleanup(() => clearInterval(timer));
   });
 

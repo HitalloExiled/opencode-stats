@@ -336,6 +336,16 @@ export function messageChars(message: SessionMessageAssistant): number {
 }
 
 /**
+ * True when the step ends with a tool that is still executing (`running`),
+ * i.e. the agent is waiting for the tool result. A `streaming` tool is
+ * different: the model is still generating its input, so the rate applies.
+ */
+export function isToolWaiting(message: SessionMessageAssistant): boolean {
+  const last = message.content[message.content.length - 1];
+  return last?.type === "tool" && last.state.status === "running";
+}
+
+/**
  * Live tok/s from the tokens generated in the last interval:
  * (deltaChars / 4) / (deltaMs / 1000). Undefined when no new token arrived.
  */

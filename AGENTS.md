@@ -275,17 +275,18 @@ classificado; documente isso se for adicionar um fallback.
   global ao processo). Não mantenha cópia local em cada componente.
 - Com a observabilidade desligada, a aba Estatísticas mostra só o estado
   desativado com o botão de reativar, a faixa do cabeçalho some e a aba do
-  prompt não chama a RPC. O sampler de 1 Hz, o fetch de `session.context` e o
+  prompt não chama a RPC. O sampler de ~3 Hz, o fetch de `session.context` e o
   ponto exato do passo só rodam com ela ligada e com o documento visível.
-- O ring buffer de tok/s guarda 300 amostras por turno, amostra a 1 Hz enquanto
-  `running`. A taxa ao vivo é a taxa de intervalo (tokens do último segundo ÷ 1 s)
-  via `LiveRateTracker` (`src/live-rate.ts`): quando não há novo token (prefill
-  ou espera de tool) a última taxa é mantida e a linha do gráfico fica plana em
-  vez de cair. O ponto exato entra quando o passo completa. A escala do gauge só
+- O ring buffer de tok/s guarda 300 amostras por turno, amostra a ~3 Hz enquanto
+  `running` (333 ms; o tick da faixa do header é 167 ms). A taxa ao vivo é a taxa
+  de intervalo (tokens do último intervalo ÷ o intervalo) via `LiveRateTracker`
+  (`src/live-rate.ts`): em prefill a última taxa é mantida e a linha do gráfico
+  fica plana em vez de cair; quando o agente espera um tool (`running`) a taxa
+  cai para zero. O ponto exato entra quando o passo completa. A escala do gauge só
   cresce (`niceScale`); o eixo Y do gráfico é dinâmico (`chartScale`), calculado
   a partir do pico e da média das amostras **dentro da janela exibida** (Turno
   ou janela deslizante 15m/30m/1h), então os rótulos precisam ser reativos.
-  O gráfico da janela mantém um clock próprio de 1 Hz (o `now` do painel só
+  O gráfico da janela mantém um clock próprio de ~3 Hz (o `now` do painel só
   ticka com `running`), então a janela deslisa mesmo com a sessão ociosa. O
   domínio se adapta às amostras presentes na janela (`windowDomain`), como no
   turno, para que períodos de ociosidade não deixem espaço vazio no eixo X; o

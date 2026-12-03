@@ -24,6 +24,16 @@ const assistant = (input: {
 
 const text = (n: number): SessionMessageAssistant["content"] => [{ type: "text", text: "x".repeat(n) }];
 
+const runningTool = (): SessionMessageAssistant["content"] => [
+  {
+    type: "tool",
+    id: "t1",
+    name: "read",
+    state: { status: "running", input: { filePath: "src/a.ts" }, metadata: {} },
+    time: { created: 1100 },
+  },
+];
+
 describe("LiveRateTracker", () => {
   test("computes the interval rate between ticks", () => {
     const tracker = new LiveRateTracker();
@@ -72,5 +82,45 @@ describe("LiveRateTracker", () => {
     const nextStep = assistant({ id: "a3", created: 5000, content: text(0) });
     expect(tracker.update(nextStep, 6000)).toBeUndefined();
     expect(tracker.lastValue).toBeUndefined();
+  });
+
+  test("drops to zero while the agent waits for a tool", () => {
+    const tracker = new LiveRateTracker();
+    const first = assistant({ id: "a1", created: 1000, content: text(4) });
+    const streamed = assistant({ id: "a1", created: 1000, content: text(44) });
+    const toolWaiting = assistant({
+      id: "a1",
+      created: 1000,
+      content: [...text(44), ...runningTool()],
+    });
+
+    expect(tracker.update(first, 1000)).toBeUndefined();
+    expect(tracker.update(streamed, 2000)).toBeCloseTo(10, 5);
+    // The tick that introduces the tool part measures its input as new tokens.
+    expect(tracker.update(toolWaiting, 3000)).toBeCloseTo(5.75, 5);
+    // The tool is executing: no new tokens, the agent waits → rate is zero.
+    expect(tracker.update(toolWaiting, 3333)).toBe(0);
+    expect(tracker.update(toolWaiting, 3666)).toBe(0);
+    expect(tracker.lastValue).toBe(0);
+  });
+
+  test("resumes the interval rate after the tool wait", () => {
+    const tracker = new LiveRateTracker();
+    const first = assistant({ id: "a1", created: 1000, content: text(4) });
+    const streamed = assistant({ id: "a1", created: 1000, content: text(44) });
+    const toolWaiting = assistant({
+      id: "a1",
+      created: 1000,
+      content: [...text(44), ...runningTool()],
+    });
+    const resumed = assistant({ id: "a1", created: 1000, content: [...text(84), ...runningTool()] });
+
+    expect(tracker.update(first, 1000)).toBeUndefined();
+    expect(tracker.update(streamed, 2000)).toBeCloseTo(10, 5);
+    expect(tracker.update(toolWaiting, 3000)).toBeCloseTo(5.75, 5);
+    expect(tracker.update(toolWaiting, 3333)).toBe(0);
+    // The agent generates again: measured from the last tick, not the wait.
+    expect(tracker.update(resumed, 4000)).toBeGreaterThan(0);
+    expect(tracker.lastValue).toBeGreaterThan(0);
   });
 });
