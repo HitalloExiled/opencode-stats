@@ -26,7 +26,6 @@ import { formatDuration, formatPercent, formatRate, formatTokens } from "../form
 import {
   analyzeSession,
   analyzeTurn,
-  estimateLiveRate,
   findTurns,
   lastAssistantTurn,
   mergeMessages,
@@ -35,6 +34,7 @@ import {
   totalTokens,
   type ToolCall,
 } from "../metrics";
+import { LiveRateTracker } from "../live-rate";
 import {
   accumulatedTokens,
   compactionCheckpoints,
@@ -154,6 +154,7 @@ export function StatsView(props: { session: MountedSession }) {
   const contextAccumulated = createMemo(() => accumulatedTokens(contextSeries()));
 
   let buffer = createRingBuffer(300);
+  const tracker = new LiveRateTracker();
   const [liveSamples, setLiveSamples] = createSignal<RateSample[]>([]);
   let finalizedStep: string | undefined;
   let turnKey: string | undefined;
@@ -166,6 +167,7 @@ export function StatsView(props: { session: MountedSession }) {
         turnKey = key;
         buffer = createRingBuffer(300);
         finalizedStep = undefined;
+        tracker.reset();
         setLiveSamples([]);
       },
       { defer: true },
@@ -179,12 +181,14 @@ export function StatsView(props: { session: MountedSession }) {
       setNow(time);
       const turn = lastTurn();
       const last = turn?.assistants[turn.assistants.length - 1];
-      if (!last || last.time.completed !== undefined) return;
-      const estimate = estimateLiveRate(last, time);
-      if (estimate === undefined) return;
-      buffer.push({ t: time, value: estimate, kind: "live", stepID: String(last.id) });
+      // Keep sampling while the agent is active so the window keeps running
+      // through prefill and tool wait: the rate is the interval rate, the held
+      // rate (prefill) or zero (tool wait).
+      const rate = last ? tracker.update(last, time) : tracker.lastValue ?? 0;
+      if (rate === undefined) return;
+      buffer.push({ t: time, value: rate, kind: "live", stepID: last ? String(last.id) : undefined });
       setLiveSamples(buffer.values());
-    }, 1000);
+    }, 333);
     onCleanup(() => clearInterval(timer));
   });
 
@@ -207,7 +211,6 @@ export function StatsView(props: { session: MountedSession }) {
     const values = [
       sessionMetrics().maxRate,
       sessionMetrics().rate,
-      turnMetrics()?.liveRate,
       turnMetrics()?.rate,
       ...sessionSamples().map((sample) => sample.value),
       ...liveSamples().map((sample) => sample.value),
@@ -327,6 +330,7 @@ export function StatsView(props: { session: MountedSession }) {
     if (!result) return;
     buffer = createRingBuffer(300);
     finalizedStep = undefined;
+    tracker.reset();
     setLiveSamples([]);
     if (next) {
       void refreshFull();
@@ -337,7 +341,8 @@ export function StatsView(props: { session: MountedSession }) {
   const currentRate = createMemo(() => {
     const metrics = turnMetrics();
     if (!metrics) return undefined;
-    if (metrics.liveRate !== undefined) return metrics.liveRate;
+    const lastLive = liveSamples().at(-1);
+    if (running() && lastLive !== undefined) return lastLive.value;
     const last = metrics.steps[metrics.steps.length - 1];
     return last?.rate ?? metrics.rate;
   });
@@ -761,6 +766,7 @@ export function StatsView(props: { session: MountedSession }) {
           <RateChart
             turnSamples={turnSamples()}
             sessionSamples={sessionSamples()}
+            liveSamples={liveSamples()}
             live={running()}
             range={range()}
             onRange={setRange}

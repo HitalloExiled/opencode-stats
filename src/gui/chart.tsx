@@ -2,12 +2,13 @@
  * Line + area chart for the tok/s history.
  *
  * The turn range spans the whole current/last turn; the session range draws a
- * sliding window of the last 15, 30 or 60 minutes, with one exact point per
- * completed step. The domain spans the samples that are present in the window
- * (or the whole series when the window is empty), so idle periods never leave
- * empty space around the data. The y axis and the average are derived from the
- * samples actually shown. The chart is plain SVG so the GUI bundle carries no
- * chart dependency.
+ * sliding window of the last 1, 5, 15 or 30 minutes, mixing the exact point of
+ * every completed step with the live samples of the current turn, so the window
+ * keeps running while the agent is active (prefill and tool wait included). The
+ * domain spans the samples that are present in the window (or the whole series
+ * when the window is empty), so idle periods never leave empty space around the
+ * data. The y axis and the average are derived from the samples actually shown.
+ * The chart is plain SVG so the GUI bundle carries no chart dependency.
  */
 
 import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
@@ -28,13 +29,14 @@ import {
 import { useLocale, useT } from "./i18n";
 import chartCss from "./chart.scss?inline";
 
-export type ChartRange = "turn" | "15m" | "30m" | "1h";
+export type ChartRange = "turn" | "1m" | "5m" | "15m" | "30m";
 
 /** Minutes spanned by each sliding window, keyed by its range label. */
 const WINDOW_MINUTES: Record<Exclude<ChartRange, "turn">, number> = {
+  "1m": 1,
+  "5m": 5,
   "15m": 15,
   "30m": 30,
-  "1h": 60,
 };
 
 const CSS = chartCss;
@@ -51,6 +53,7 @@ const MIN_WIDTH = LEFT + RIGHT + 24;
 export function RateChart(props: {
   turnSamples: readonly RateSample[];
   sessionSamples: readonly RateSample[];
+  liveSamples: readonly RateSample[];
   live: boolean;
   range: ChartRange;
   onRange: (range: ChartRange) => void;
@@ -62,7 +65,7 @@ export function RateChart(props: {
   // session is running, so the chart keeps its own to stay live when idle.
   const [now, setNow] = createSignal(Date.now());
   createEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 1000);
+    const timer = setInterval(() => setNow(Date.now()), 33);
     onCleanup(() => clearInterval(timer));
   });
 
@@ -82,8 +85,15 @@ export function RateChart(props: {
     onCleanup(() => observer.disconnect());
   });
 
+  // The sliding windows mix the exact step points of the whole session with the
+  // live samples of the current turn (sorted, step after live on ties) so the
+  // right edge keeps running while the agent is active.
   const samples = createMemo(() =>
-    props.range === "turn" ? [...props.turnSamples] : [...props.sessionSamples],
+    props.range === "turn"
+      ? [...props.turnSamples]
+      : [...props.sessionSamples, ...props.liveSamples].sort(
+          (a, b) => a.t - b.t || (a.kind === "step" ? 1 : -1),
+        ),
   );
 
   const domain = createMemo(() =>
@@ -156,6 +166,20 @@ export function RateChart(props: {
             </button>
             <button
               type="button"
+              classList={{ "is-active": props.range === "1m" }}
+              onClick={() => props.onRange("1m")}
+            >
+              {t("stats.window1m")}
+            </button>
+            <button
+              type="button"
+              classList={{ "is-active": props.range === "5m" }}
+              onClick={() => props.onRange("5m")}
+            >
+              {t("stats.window5m")}
+            </button>
+            <button
+              type="button"
               classList={{ "is-active": props.range === "15m" }}
               onClick={() => props.onRange("15m")}
             >
@@ -167,13 +191,6 @@ export function RateChart(props: {
               onClick={() => props.onRange("30m")}
             >
               {t("stats.window30m")}
-            </button>
-            <button
-              type="button"
-              classList={{ "is-active": props.range === "1h" }}
-              onClick={() => props.onRange("1h")}
-            >
-              {t("stats.window1h")}
             </button>
           </div>
         </div>

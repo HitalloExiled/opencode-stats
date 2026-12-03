@@ -16,10 +16,11 @@ import {
   analyzeSession,
   analyzeTurn,
   canonicalRate,
-  estimateLiveRate,
   findTurns,
+  intervalLiveRate,
   mergeMessages,
   mergeTimeline,
+  messageChars,
   stepMetrics,
 } from "../src/metrics";
 
@@ -237,7 +238,7 @@ describe("analyzeTurn", () => {
     expect(metrics.model?.id).toBe("bonsai");
   });
 
-  test("estimates a live rate while the step streams", () => {
+  test("does not compute a rate until the step completes", () => {
     const turn = {
       prompt: user("u1", 1000),
       messages: [],
@@ -253,23 +254,41 @@ describe("analyzeTurn", () => {
 
     const metrics = analyzeTurn(turn, 3000, true);
     expect(metrics.durationMs).toBe(2000);
-    expect(metrics.liveRate).toBeGreaterThan(0);
     expect(metrics.rate).toBeUndefined();
   });
 });
 
-describe("estimateLiveRate", () => {
-  test("estimates tokens from characters over elapsed time", () => {
+describe("messageChars", () => {
+  test("counts text, reasoning and tool input", () => {
     const message = assistant({
       created: 1000,
-      content: [{ type: "text", text: "x".repeat(40) }],
+      content: [
+        { type: "text", text: "x".repeat(10) },
+        { type: "reasoning", text: "y".repeat(6) },
+        tool({ id: "t1", name: "read", created: 1100, status: "running", input: { filePath: "src/a.ts" } }),
+      ],
     });
-    expect(estimateLiveRate(message, 2000)).toBeCloseTo(10, 5);
+    // 10 + 6 + 23 (JSON.stringify({ filePath: "src/a.ts" })).length
+    expect(messageChars(message)).toBe(39);
   });
 
-  test("does not sample before there is text", () => {
-    const message = assistant({ created: 1000, content: [{ type: "text", text: "hi" }] });
-    expect(estimateLiveRate(message, 2000)).toBeUndefined();
+  test("counts the input of a completed tool", () => {
+    const message = assistant({
+      created: 1000,
+      content: [tool({ id: "t1", name: "read", created: 1100, input: { filePath: "src/a.ts" } })],
+    });
+    expect(messageChars(message)).toBe(23);
+  });
+});
+
+describe("intervalLiveRate", () => {
+  test("divides the new tokens by the elapsed seconds", () => {
+    expect(intervalLiveRate(44, 2000, 4, 1000)).toBeCloseTo(10, 5);
+  });
+
+  test("is undefined without new tokens or elapsed time", () => {
+    expect(intervalLiveRate(4, 2000, 4, 1000)).toBeUndefined();
+    expect(intervalLiveRate(4, 1000, 4, 1000)).toBeUndefined();
   });
 });
 
