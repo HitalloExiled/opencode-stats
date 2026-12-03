@@ -320,10 +320,15 @@ classificado; documente isso se for adicionar um fallback.
 
 ## Git
 
-Este repositório é um **submodule** em `opencode-tools/plugins/stats`. O fluxo
-de duas partes:
+Este repositório é um **submodule** em `opencode-tools/plugins/stats`. Nunca
+commite em `main`: crie uma branch (`git switch -c <tipo>/<slug>` a partir de
+`main` atualizado), commite nela e só faça merge depois do OK do usuário
+(`git merge --no-ff`). Branch merged (ou abandonada) é apagada na hora, local e
+no `origin` — nada de branch morta.
 
-1. commit + push aqui (`git push origin main`);
-2. no repo pai, `git add plugins/stats`, commit do ponteiro e push.
+1. commit na branch aqui; no merge aprovado, `main` avança, a branch é apagada e
+   o push vai para o origin;
+2. no repo pai, o ponteiro (`git add plugins/stats`) vai numa branch também,
+   apontando para o `main` novo daqui, e o merge/push do pai vem por último.
 
 Nunca commite mudanças daqui pelo repo pai.
