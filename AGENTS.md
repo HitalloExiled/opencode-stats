@@ -278,7 +278,7 @@ classificado; documente isso se for adicionar um fallback.
   prompt não chama a RPC. O sampler de ~3 Hz, o fetch de `session.context` e o
   ponto exato do passo só rodam com ela ligada e com o documento visível.
 - O ring buffer de tok/s guarda 300 amostras por turno, amostra a ~3 Hz enquanto
-  `running` (333 ms; o tick da faixa do header é 167 ms). A taxa ao vivo é a taxa
+  `running` (333 ms; o tick da faixa do header é 66 ms). A taxa ao vivo é a taxa
   de intervalo (tokens do último intervalo ÷ o intervalo) via `LiveRateTracker`
   (`src/live-rate.ts`): em prefill a última taxa é mantida e a linha do gráfico
   fica plana em vez de cair; quando o agente espera um tool (`running`) a taxa
@@ -288,12 +288,12 @@ classificado; documente isso se for adicionar um fallback.
   escala do gauge só
   cresce (`niceScale`); o eixo Y do gráfico é dinâmico (`chartScale`), calculado
   a partir do pico e da média das amostras **dentro da janela exibida** (Turno
-  ou janela deslizante 15m/30m/1h), então os rótulos precisam ser reativos.
+  ou janela deslizante 5m/15m/30m), então os rótulos precisam ser reativos.
   A janela deslizante combina os pontos exatos de todos os passos com as
   amostras ao vivo do turno atual (ordenado, com o passo logo após o ao vivo em
   caso de empate), de modo que a borda direita avança enquanto o agente está
-  ativo. O gráfico da janela mantém um clock próprio de ~3 Hz (o `now` do
-  painel só ticka com `running`), então a janela deslisa mesmo com a sessão
+  ativo. O gráfico da janela mantém um clock próprio de ~30 Hz (33 ms; o `now`
+  do painel só ticka com `running`), então a janela deslisa mesmo com a sessão
   ociosa. O domínio se adapta às amostras presentes na janela (`windowDomain`),
   como no turno, para que períodos de ociosidade não deixem espaço vazio no
   eixo X; o rótulo do eixo X esquerdo mostra o horário local do início da

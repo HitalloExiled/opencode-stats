@@ -2,7 +2,7 @@
  * Line + area chart for the tok/s history.
  *
  * The turn range spans the whole current/last turn; the session range draws a
- * sliding window of the last 15, 30 or 60 minutes, mixing the exact point of
+ * sliding window of the last 5, 15 or 30 minutes, mixing the exact point of
  * every completed step with the live samples of the current turn, so the window
  * keeps running while the agent is active (prefill and tool wait included). The
  * domain spans the samples that are present in the window (or the whole series
@@ -29,13 +29,13 @@ import {
 import { useLocale, useT } from "./i18n";
 import chartCss from "./chart.scss?inline";
 
-export type ChartRange = "turn" | "15m" | "30m" | "1h";
+export type ChartRange = "turn" | "5m" | "15m" | "30m";
 
 /** Minutes spanned by each sliding window, keyed by its range label. */
 const WINDOW_MINUTES: Record<Exclude<ChartRange, "turn">, number> = {
+  "5m": 5,
   "15m": 15,
   "30m": 30,
-  "1h": 60,
 };
 
 const CSS = chartCss;
@@ -64,7 +64,7 @@ export function RateChart(props: {
   // session is running, so the chart keeps its own to stay live when idle.
   const [now, setNow] = createSignal(Date.now());
   createEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 333);
+    const timer = setInterval(() => setNow(Date.now()), 33);
     onCleanup(() => clearInterval(timer));
   });
 
@@ -165,6 +165,13 @@ export function RateChart(props: {
             </button>
             <button
               type="button"
+              classList={{ "is-active": props.range === "5m" }}
+              onClick={() => props.onRange("5m")}
+            >
+              {t("stats.window5m")}
+            </button>
+            <button
+              type="button"
               classList={{ "is-active": props.range === "15m" }}
               onClick={() => props.onRange("15m")}
             >
@@ -176,13 +183,6 @@ export function RateChart(props: {
               onClick={() => props.onRange("30m")}
             >
               {t("stats.window30m")}
-            </button>
-            <button
-              type="button"
-              classList={{ "is-active": props.range === "1h" }}
-              onClick={() => props.onRange("1h")}
-            >
-              {t("stats.window1h")}
             </button>
           </div>
         </div>

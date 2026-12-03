@@ -58,7 +58,7 @@ export function StatsStrip(props: { session: MountedSession; active: boolean }) 
       // Keep updating through prefill and tool wait so the strip shows the
       // held rate or zero instead of a stale value.
       if (last) tracker.update(last, time);
-    }, 167);
+    }, 66);
     onCleanup(() => clearInterval(timer));
   });
 
