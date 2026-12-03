@@ -5,9 +5,9 @@
  * weighted by each step's provider-active duration (`streamed - created`), not
  * wall-clock time (which would include tool execution and thinking pauses).
  *
- * While a step streams, `estimateLiveRate` estimates tokens from the text
- * received so far (~4 characters per token) over the elapsed time. The exact
- * value replaces the estimate when the step ends.
+ * While a step streams, the live rate is the interval rate: tokens received in
+ * the last second (~4 characters per token) over that second, so the chart
+ * updates at a fixed pace and holds the last rate during prefill or tool wait.
  */
 
 import type {
@@ -59,7 +59,6 @@ export type TurnMetrics = {
   steps: StepMetrics[];
   durationMs?: number | undefined;
   rate?: number | undefined;
-  liveRate?: number | undefined;
   outputTokens: number;
   reasoningTokens: number;
   /** Estimated tokens of the reasoning text (characters ÷ 4). */
@@ -316,8 +315,8 @@ export function findTurns(messages: readonly SessionMessageInfo[]): Turn[] {
   return turns;
 }
 
-/** Live tok/s estimate from the text received so far. */
-export function estimateLiveRate(message: SessionMessageAssistant, now: number): number | undefined {
+/** Characters streamed so far in the message (text, reasoning and tool input). */
+export function messageChars(message: SessionMessageAssistant): number {
   let chars = 0;
   for (const part of message.content) {
     if (part.type === "text") {
@@ -333,9 +332,23 @@ export function estimateLiveRate(message: SessionMessageAssistant, now: number):
       else chars += JSON.stringify(part.state.input ?? {}).length;
     }
   }
-  if (chars < 8) return undefined;
-  const elapsed = Math.max(250, now - message.time.created);
-  return chars / 4 / (elapsed / 1000);
+  return chars;
+}
+
+/**
+ * Live tok/s from the tokens generated in the last interval:
+ * (deltaChars / 4) / (deltaMs / 1000). Undefined when no new token arrived.
+ */
+export function intervalLiveRate(
+  chars: number,
+  now: number,
+  prevChars: number,
+  prevNow: number,
+): number | undefined {
+  const deltaChars = chars - prevChars;
+  const deltaMs = now - prevNow;
+  if (deltaChars <= 0 || deltaMs <= 0) return undefined;
+  return deltaChars / 4 / (deltaMs / 1000);
 }
 
 /** Canonical turn rate: every step must have streamed; tool wait is excluded. */
@@ -370,17 +383,12 @@ export function analyzeTurn(turn: Turn, now: number, running: boolean): TurnMetr
   }
 
   const rate = canonicalRate(turn.assistants);
-  const liveRate =
-    running && last && last.message.time.completed === undefined
-      ? estimateLiveRate(last.message, now)
-      : undefined;
 
   return {
     ...(turn.prompt ? { promptID: turn.prompt.id, promptAt } : {}),
     steps,
     ...(durationMs !== undefined ? { durationMs } : {}),
     ...(rate !== undefined ? { rate } : {}),
-    ...(liveRate !== undefined ? { liveRate } : {}),
     outputTokens: steps.reduce((sum, step) => sum + step.outputTokens, 0),
     reasoningTokens: steps.reduce((sum, step) => sum + step.reasoningTokens, 0),
     reasoningTextTokens: steps.reduce((sum, step) => sum + step.reasoningTextTokens, 0),

@@ -12,6 +12,7 @@ import type { MountedSession } from "@opencode/plugin/gui";
 
 import { formatDuration, formatRate, formatTokens } from "../format";
 import { analyzeTurn, findTurns, lastAssistantTurn } from "../metrics";
+import { LiveRateTracker } from "../live-rate";
 import { useLocale, useT } from "./i18n";
 import { useObservability } from "./observability";
 import headerCss from "./header.scss?inline";
@@ -38,10 +39,25 @@ export function StatsStrip(props: { session: MountedSession; active: boolean }) 
   );
   const lastTurn = createMemo(() => lastAssistantTurn(findTurns(messages())));
 
+  const tracker = new LiveRateTracker();
   const [now, setNow] = createSignal(Date.now());
+  let turnKey: string | undefined;
+  createEffect(() => {
+    const key = lastTurn()?.prompt?.id ?? "none";
+    if (key === turnKey) return;
+    turnKey = key;
+    tracker.reset();
+  });
   createEffect(() => {
     if (!props.active || observability.hidden() || !running()) return;
-    const timer = setInterval(() => setNow(Date.now()), 500);
+    const timer = setInterval(() => {
+      const time = Date.now();
+      setNow(time);
+      const turn = lastTurn();
+      const last = turn?.assistants[turn.assistants.length - 1];
+      if (!last || last.time.completed !== undefined) return;
+      tracker.update(last, time);
+    }, 500);
     onCleanup(() => clearInterval(timer));
   });
 
@@ -53,7 +69,7 @@ export function StatsStrip(props: { session: MountedSession; active: boolean }) 
   const rate = createMemo(() => {
     const metrics = turn();
     if (!metrics) return undefined;
-    if (metrics.liveRate !== undefined) return metrics.liveRate;
+    if (running() && tracker.lastValue !== undefined) return tracker.lastValue;
     return metrics.steps[metrics.steps.length - 1]?.rate ?? metrics.rate;
   });
 
