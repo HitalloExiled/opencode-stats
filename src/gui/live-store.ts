@@ -126,7 +126,7 @@ export function trackLiveSession(session: SessionRef): void {
  * Advances one entry by a tick and returns the sample to publish. Pure enough
  * to test: it only touches the passed state. A new turn clears the series;
  * when idle nothing is pushed (the chart draws its own flat zero); during
- * prefill the tracker holds the last rate.
+ * prefill, tool wait and the gap between steps the tracker reports zero.
  */
 export function sampleLiveState(
   state: LiveState,
@@ -144,8 +144,8 @@ export function sampleLiveState(
   if (!input.running) return { sample: undefined, cleared };
 
   const last = input.turn?.assistants[input.turn.assistants.length - 1];
-  const rate = last ? state.tracker.update(last, input.now) : (state.tracker.lastValue ?? 0);
-  if (rate === undefined) return { sample: undefined, cleared };
+  // No assistant step yet: nothing is streaming, so the sample is zero.
+  const rate = last ? state.tracker.update(last, input.now) : 0;
 
   const sample: RateSample = {
     t: input.now,

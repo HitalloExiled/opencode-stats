@@ -1,6 +1,6 @@
 /**
- * LiveRateTracker tests — fixed-pace rate that holds the last value during
- * prefill and tool wait.
+ * LiveRateTracker tests — fixed-pace rate that is zero whenever no new token
+ * is streaming (prefill, tool wait, gap between steps, end of the response).
  */
 
 import { describe, expect, test } from "bun:test";
@@ -59,48 +59,48 @@ describe("LiveRateTracker", () => {
     const first = assistant({ id: "a1", created: 1000, content: text(4) });
     const streamed = assistant({ id: "a1", created: 1000, content: text(44) });
 
-    expect(tracker.update(first, 1000)).toBeUndefined();
+    // The first tick has no interval yet: nothing is streaming → zero.
+    expect(tracker.update(first, 1000)).toBe(0);
     expect(tracker.update(streamed, 2000)).toBeCloseTo(10, 5);
   });
 
-  test("holds the last rate while no new token arrives", () => {
+  test("drops to zero while no new token arrives", () => {
     const tracker = new LiveRateTracker();
     const first = assistant({ id: "a1", created: 1000, content: text(4) });
     const streamed = assistant({ id: "a1", created: 1000, content: text(44) });
 
-    expect(tracker.update(first, 1000)).toBeUndefined();
+    expect(tracker.update(first, 1000)).toBe(0);
     expect(tracker.update(streamed, 2000)).toBeCloseTo(10, 5);
-    // No new token: the rate stays flat at the last value.
-    expect(tracker.update(streamed, 3000)).toBeCloseTo(10, 5);
-    expect(tracker.lastValue).toBeCloseTo(10, 5);
+    // No new token: there is no active streaming, so the rate is zero.
+    expect(tracker.update(streamed, 3000)).toBe(0);
+    expect(tracker.update(streamed, 3333)).toBe(0);
   });
 
-  test("resets the baseline on a new step but keeps the held rate", () => {
+  test("resets the baseline on a new step and reports zero during prefill", () => {
     const tracker = new LiveRateTracker();
     const first = assistant({ id: "a1", created: 1000, content: text(4) });
     const streamed = assistant({ id: "a1", created: 1000, content: text(44) });
     const nextStep = assistant({ id: "a2", created: 3000, content: text(0) });
 
-    expect(tracker.update(first, 1000)).toBeUndefined();
+    expect(tracker.update(first, 1000)).toBe(0);
     expect(tracker.update(streamed, 2000)).toBeCloseTo(10, 5);
-    // Prefill of the next step: holds the previous step's rate.
-    expect(tracker.update(nextStep, 4000)).toBeCloseTo(10, 5);
+    // Prefill of the next step: no tokens yet, so zero.
+    expect(tracker.update(nextStep, 4000)).toBe(0);
     // The new step's tokens measure from the step's baseline.
     const nextStreamed = assistant({ id: "a2", created: 3000, content: text(40) });
     expect(tracker.update(nextStreamed, 5000)).toBeCloseTo(10, 5);
   });
 
-  test("reset clears the baseline and the held rate", () => {
+  test("reset clears the baseline", () => {
     const tracker = new LiveRateTracker();
     const first = assistant({ id: "a1", created: 1000, content: text(4) });
     const streamed = assistant({ id: "a1", created: 1000, content: text(44) });
 
-    expect(tracker.update(first, 1000)).toBeUndefined();
+    expect(tracker.update(first, 1000)).toBe(0);
     expect(tracker.update(streamed, 2000)).toBeCloseTo(10, 5);
     tracker.reset();
     const nextStep = assistant({ id: "a3", created: 5000, content: text(0) });
-    expect(tracker.update(nextStep, 6000)).toBeUndefined();
-    expect(tracker.lastValue).toBeUndefined();
+    expect(tracker.update(nextStep, 6000)).toBe(0);
   });
 
   test("drops to zero on the tick that sees the tool input and the tool running", () => {
@@ -115,16 +115,14 @@ describe("LiveRateTracker", () => {
       content: [...text(44), ...runningTool()],
     });
 
-    expect(tracker.update(first, 1000)).toBeUndefined();
+    expect(tracker.update(first, 1000)).toBe(0);
     expect(tracker.update(streamed, 2000)).toBeCloseTo(10, 5);
     expect(tracker.update(toolWaiting, 3000)).toBe(0);
     expect(tracker.update(toolWaiting, 3333)).toBe(0);
     expect(tracker.update(toolWaiting, 3666)).toBe(0);
-    // The tool's zero is not held: the last real rate survives for the prefill.
-    expect(tracker.lastValue).toBeCloseTo(10, 5);
   });
 
-  test("holds the last rate through the prefill after the tool finishes", () => {
+  test("stays at zero through the prefill after the tool finishes", () => {
     const tracker = new LiveRateTracker();
     const first = assistant({ id: "a1", created: 1000, content: text(4) });
     const streamed = assistant({ id: "a1", created: 1000, content: text(44) });
@@ -134,7 +132,7 @@ describe("LiveRateTracker", () => {
       content: [...text(44), ...runningTool()],
     });
     // The tool finished and the response body ended: the agent is prefilling
-    // the next step, so the gauge holds the last rate instead of staying at 0.
+    // the next step, so there is no active streaming and the rate is zero.
     const toolDone = assistant({
       id: "a1",
       created: 1000,
@@ -142,12 +140,11 @@ describe("LiveRateTracker", () => {
       content: [...text(44), ...completedTool()],
     });
 
-    expect(tracker.update(first, 1000)).toBeUndefined();
+    expect(tracker.update(first, 1000)).toBe(0);
     expect(tracker.update(streamed, 2000)).toBeCloseTo(10, 5);
     expect(tracker.update(toolWaiting, 3000)).toBe(0);
-    expect(tracker.update(toolDone, 3333)).toBeCloseTo(10, 5);
-    expect(tracker.update(toolDone, 3666)).toBeCloseTo(10, 5);
-    expect(tracker.lastValue).toBeCloseTo(10, 5);
+    expect(tracker.update(toolDone, 3333)).toBe(0);
+    expect(tracker.update(toolDone, 3666)).toBe(0);
   });
 
   test("ignores an input burst after the response body ended", () => {
@@ -173,10 +170,9 @@ describe("LiveRateTracker", () => {
       ],
     });
 
-    expect(tracker.update(first, 1000)).toBeUndefined();
+    expect(tracker.update(first, 1000)).toBe(0);
     expect(tracker.update(streamed, 2000)).toBeCloseTo(10, 5);
-    expect(tracker.update(ended, 3000)).toBeCloseTo(10, 5);
-    expect(tracker.lastValue).toBeCloseTo(10, 5);
+    expect(tracker.update(ended, 3000)).toBe(0);
   });
 
   test("resumes the interval rate after the tool wait", () => {
@@ -192,13 +188,12 @@ describe("LiveRateTracker", () => {
     const next = assistant({ id: "a2", created: 4000, content: text(0) });
     const nextStreamed = assistant({ id: "a2", created: 4000, content: text(40) });
 
-    expect(tracker.update(first, 1000)).toBeUndefined();
+    expect(tracker.update(first, 1000)).toBe(0);
     expect(tracker.update(streamed, 2000)).toBeCloseTo(10, 5);
     expect(tracker.update(toolWaiting, 3000)).toBe(0);
     expect(tracker.update(toolWaiting, 3333)).toBe(0);
-    // The new step's prefill holds the last rate, not the tool's zero.
-    expect(tracker.update(next, 4000)).toBeCloseTo(10, 5);
+    // The new step's prefill has no tokens streaming yet: zero.
+    expect(tracker.update(next, 4000)).toBe(0);
     expect(tracker.update(nextStreamed, 5000)).toBeCloseTo(10, 5);
-    expect(tracker.lastValue).toBeCloseTo(10, 5);
   });
 });

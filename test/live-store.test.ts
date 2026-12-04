@@ -4,7 +4,7 @@
  * The ticker itself just glues synced session data to `sampleLiveState`; these
  * tests pin the decisions that matter when a session keeps running in the
  * background: a new turn starts a clean series, idle pushes nothing and
- * prefill holds the last rate.
+ * prefill reports zero instead of holding the last rate.
  */
 
 import { describe, expect, test } from "bun:test";
@@ -82,11 +82,14 @@ describe("sampleLiveState", () => {
     });
 
     expect(result.cleared).toBe(true);
-    expect(state.buffer.values()).toHaveLength(0);
+    // The old point is gone; the new turn starts with a zero sample.
+    expect(state.buffer.values()).toEqual([
+      expect.objectContaining({ t: 2000, value: 0, kind: "live" }),
+    ]);
     expect(state.turnKey).toBe("p1");
   });
 
-  test("holds the last rate in prefill instead of decaying", () => {
+  test("reports zero in prefill instead of holding the last rate", () => {
     const state = makeState();
     // First update only sets the baseline.
     sampleLiveState(state, {
@@ -96,11 +99,11 @@ describe("sampleLiveState", () => {
     });
     const streaming = turnFor("p1", assistant({ content: text(44) }));
     const first = sampleLiveState(state, { running: true, turn: streaming, now: 2000 });
-    // No new tokens: the interval rate is held.
+    // No new tokens: there is no active streaming, so the sample is zero.
     const held = sampleLiveState(state, { running: true, turn: streaming, now: 3000 });
 
     expect(first.sample?.value).toBeCloseTo(10, 5);
-    expect(held.sample?.value).toBeCloseTo(10, 5);
-    expect(state.buffer.values()).toHaveLength(2);
+    expect(held.sample?.value).toBe(0);
+    expect(state.buffer.values()).toHaveLength(3);
   });
 });
