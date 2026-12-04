@@ -287,16 +287,16 @@ classificado; documente isso se for adicionar um fallback.
   nunca congelar no último valor; o ponto exato entra quando o passo completa. A
   escala do gauge só
   cresce (`niceScale`); o eixo Y do gráfico é dinâmico (`chartScale`), calculado
-  a partir do pico e da média das amostras **dentro da janela exibida** (Turno
-  ou janela deslizante 1m/5m/15m/30m), então os rótulos precisam ser reativos.
+  a partir do pico e da média das amostras **dentro da janela exibida**
+  (1m/5m/15m), então os rótulos precisam ser reativos.
   A janela deslizante combina os pontos exatos de todos os passos com as
   amostras ao vivo do turno atual (ordenado, com o passo logo após o ao vivo em
   caso de empate), de modo que a borda direita avança enquanto o agente está
   ativo. O gráfico da janela mantém um clock próprio de ~30 Hz (33 ms; o `now`
   do painel só ticka com `running`), então a janela deslisa mesmo com a sessão
   ociosa. O domínio se adapta às amostras presentes na janela (`windowDomain`),
-  como no turno, para que períodos de ociosidade não deixem espaço vazio no
-  eixo X; o rótulo do eixo X esquerdo mostra o horário local do início da
+  para que períodos de ociosidade não deixem espaço vazio no eixo X; o rótulo
+  do eixo X esquerdo mostra o horário local do início da
   janela (`formatClock`). A faixa do cabeçalho (`header.tsx`) também mantém a
   taxa a cada tick (mantida em prefill, zero em espera de tool) em vez de
   congelar no último valor.

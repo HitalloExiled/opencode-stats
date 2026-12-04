@@ -11,7 +11,7 @@ import type {
   SessionMessageInfo,
 } from "@opencode/client";
 
-import { isAssistant, stepMetrics, type Turn } from "./metrics.js";
+import { isAssistant, stepMetrics } from "./metrics.js";
 
 export type RateSample = {
   /** Epoch milliseconds. */
@@ -74,28 +74,10 @@ export function stepSamples(messages: readonly SessionMessageInfo[]): RateSample
     .sort((a, b) => a.t - b.t);
 }
 
-/** Exact points for one turn plus the live samples collected for it. */
-export function samplesForTurn(turn: Turn | undefined, live: readonly RateSample[]): RateSample[] {
-  if (!turn) return [...live].sort((a, b) => a.t - b.t);
-  const exact = turn.assistants.flatMap((message) => {
-    const step = stepMetrics(message);
-    if (step.rate === undefined || message.time.streamed === undefined) return [];
-    return [
-      {
-        t: message.time.streamed,
-        value: step.rate,
-        kind: "step" as const,
-        stepID: String(message.id),
-      },
-    ];
-  });
-  return [...live, ...exact].sort((a, b) => a.t - b.t || (a.kind === "step" ? 1 : -1));
-}
-
 /**
  * Time span of the series on screen. The newest sample anchors the right edge,
  * so the line always reaches the border instead of stopping short until the
- * next 1 Hz tick; there is no fixed window that truncates the turn.
+ * next 1 Hz tick; there is no fixed window that truncates the series.
  */
 export function sampleDomain(
   samples: readonly SeriesSample[],
@@ -112,9 +94,8 @@ export function sampleDomain(
  * Sliding time window of `minutes` over the series. The window covers the last
  * `minutes` of real time; if the samples inside it don't span that whole span
  * (e.g. the session was idle for part of it), the domain adapts to the samples
- * that are present, the same way the turn range spans its own samples — there
- * is never empty space around the data. With no sample inside the window at all
- * it falls back to the full series.
+ * that are present — there is never empty space around the data. With no sample
+ * inside the window at all it falls back to the full series.
  */
 export function windowDomain(
   samples: readonly SeriesSample[],

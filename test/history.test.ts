@@ -17,7 +17,6 @@ import {
   niceScale,
   promptTokens,
   sampleDomain,
-  samplesForTurn,
   stepSamples,
   tokenScale,
   checkpointIndex,
@@ -28,7 +27,6 @@ import {
   type ContextSample,
   type RateSample,
 } from "../src/history";
-import type { Turn } from "../src/metrics";
 
 const sample = (t: number, value: number, kind: RateSample["kind"] = "live"): RateSample => ({
   t,
@@ -198,21 +196,6 @@ describe("stepSamples", () => {
     expect(samples[1]!.t).toBe(5000);
     expect(samples[1]!.value).toBe(20);
     expect(samples.every((item) => item.kind === "step")).toBe(true);
-  });
-});
-
-describe("samplesForTurn", () => {
-  test("merges live samples and exact points in time order", () => {
-    const turn: Turn = {
-      prompt: undefined,
-      messages: [],
-      assistants: [assistant({ id: "a1", created: 1000, streamed: 2000, output: 20 })],
-      closed: true,
-    };
-
-    const samples = samplesForTurn(turn, [sample(1500, 12), sample(1800, 14)]);
-    expect(samples.map((item) => item.t)).toEqual([1500, 1800, 2000]);
-    expect(samples[2]!.kind).toBe("step");
   });
 });
 

@@ -41,7 +41,6 @@ import {
   contextSamples,
   createRingBuffer,
   niceScale,
-  samplesForTurn,
   stepSamples,
   type RateSample,
 } from "../history";
@@ -97,7 +96,7 @@ const SYSTEM_COLORS = [
 // The panel content remounts when its tab or the routed turn changes; these
 // two selections are viewing preferences, so they live outside the component
 // instead of snapping back to the defaults on every remount.
-const [range, setRange] = createSignal<ChartRange>("turn");
+const [range, setRange] = createSignal<ChartRange>("15m");
 const [tokenView, setTokenView] = createSignal<"processed" | "context">("context");
 
 export function StatsView(props: { session: MountedSession }) {
@@ -338,6 +337,8 @@ export function StatsView(props: { session: MountedSession }) {
     }
   };
 
+  // The card header's "generating" pill already says the turn is in progress;
+  // the rate itself has no approximation marker.
   const currentRate = createMemo(() => {
     const metrics = turnMetrics();
     if (!metrics) return undefined;
@@ -356,10 +357,6 @@ export function StatsView(props: { session: MountedSession }) {
     if (values.length === 0) return undefined;
     return values.reduce((sum, value) => sum + value, 0) / values.length;
   });
-
-  // The card header's "generating" pill already says the turn is in progress;
-  // the rate itself has no approximation marker.
-  const turnSamples = createMemo(() => samplesForTurn(lastTurn(), liveSamples()));
 
   const reasoningTokens = createMemo(() => {
     const metrics = turnMetrics();
@@ -764,7 +761,6 @@ export function StatsView(props: { session: MountedSession }) {
           </div>
 
           <RateChart
-            turnSamples={turnSamples()}
             sessionSamples={sessionSamples()}
             liveSamples={liveSamples()}
             live={running()}
