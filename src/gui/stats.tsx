@@ -43,6 +43,7 @@ import {
   niceScale,
   stepSamples,
   type RateSample,
+  type RingBuffer,
 } from "../history";
 import { RateChart, type ChartRange } from "./chart";
 import { ContextChart } from "./context-chart";
@@ -96,8 +97,34 @@ const SYSTEM_COLORS = [
 // The panel content remounts when its tab or the routed turn changes; these
 // two selections are viewing preferences, so they live outside the component
 // instead of snapping back to the defaults on every remount.
-const [range, setRange] = createSignal<ChartRange>("15m");
+const [range, setRange] = createSignal<ChartRange>("5m");
 const [tokenView, setTokenView] = createSignal<"processed" | "context">("context");
+
+// Per-session live state that survives a remount (or a session switch) so the
+// chart never clears when the panel is reopened: the buffer, tracker, and the
+// step/turn bookkeeping are kept in a module-level store keyed by session id.
+type LiveState = {
+  buffer: RingBuffer;
+  tracker: LiveRateTracker;
+  finalizedStep: string | undefined;
+  turnKey: string | undefined;
+};
+
+const liveStore = new Map<string, LiveState>();
+
+function getLiveState(sessionID: string): LiveState {
+  let state = liveStore.get(sessionID);
+  if (!state) {
+    state = {
+      buffer: createRingBuffer(300),
+      tracker: new LiveRateTracker(),
+      finalizedStep: undefined,
+      turnKey: undefined,
+    };
+    liveStore.set(sessionID, state);
+  }
+  return state;
+}
 
 export function StatsView(props: { session: MountedSession }) {
   const ctx = usePlugin();
@@ -152,21 +179,19 @@ export function StatsView(props: { session: MountedSession }) {
   const contextMarks = createMemo(() => compactionCheckpoints(timeline(), contextSeries()));
   const contextAccumulated = createMemo(() => accumulatedTokens(contextSeries()));
 
-  let buffer = createRingBuffer(300);
-  const tracker = new LiveRateTracker();
+  const liveState = getLiveState(session.id ?? "none");
   const [liveSamples, setLiveSamples] = createSignal<RateSample[]>([]);
-  let finalizedStep: string | undefined;
-  let turnKey: string | undefined;
+  onMount(() => setLiveSamples(liveState.buffer.values()));
 
   createEffect(
     on(
       () => turnMetrics()?.promptID ?? "none",
       (key) => {
-        if (key === turnKey) return;
-        turnKey = key;
-        buffer = createRingBuffer(300);
-        finalizedStep = undefined;
-        tracker.reset();
+        if (key === liveState.turnKey) return;
+        liveState.turnKey = key;
+        liveState.buffer.clear();
+        liveState.finalizedStep = undefined;
+        liveState.tracker.reset();
         setLiveSamples([]);
       },
       { defer: true },
@@ -183,10 +208,10 @@ export function StatsView(props: { session: MountedSession }) {
       // Keep sampling while the agent is active so the window keeps running
       // through prefill and tool wait: the rate is the interval rate, the held
       // rate (prefill) or zero (tool wait).
-      const rate = last ? tracker.update(last, time) : tracker.lastValue ?? 0;
+      const rate = last ? liveState.tracker.update(last, time) : liveState.tracker.lastValue ?? 0;
       if (rate === undefined) return;
-      buffer.push({ t: time, value: rate, kind: "live", stepID: last ? String(last.id) : undefined });
-      setLiveSamples(buffer.values());
+      liveState.buffer.push({ t: time, value: rate, kind: "live", stepID: last ? String(last.id) : undefined });
+      setLiveSamples(liveState.buffer.values());
     }, 333);
     onCleanup(() => clearInterval(timer));
   });
@@ -198,12 +223,12 @@ export function StatsView(props: { session: MountedSession }) {
     const last = turn?.assistants[turn.assistants.length - 1];
     if (!last || last.time.completed === undefined) return;
     const id = String(last.id);
-    if (finalizedStep === id) return;
-    finalizedStep = id;
+    if (liveState.finalizedStep === id) return;
+    liveState.finalizedStep = id;
     const step = stepMetrics(last);
     if (step.rate === undefined || last.time.streamed === undefined) return;
-    buffer.push({ t: last.time.streamed, value: step.rate, kind: "step", stepID: id });
-    setLiveSamples(buffer.values());
+    liveState.buffer.push({ t: last.time.streamed, value: step.rate, kind: "step", stepID: id });
+    setLiveSamples(liveState.buffer.values());
   });
 
   createEffect(() => {
@@ -327,9 +352,9 @@ export function StatsView(props: { session: MountedSession }) {
   const toggle = async (next: boolean) => {
     const result = await observability.setEnabled(next);
     if (!result) return;
-    buffer = createRingBuffer(300);
-    finalizedStep = undefined;
-    tracker.reset();
+    liveState.buffer.clear();
+    liveState.finalizedStep = undefined;
+    liveState.tracker.reset();
     setLiveSamples([]);
     if (next) {
       void refreshFull();

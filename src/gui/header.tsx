@@ -71,6 +71,9 @@ export function StatsStrip(props: { session: MountedSession; active: boolean }) 
     const metrics = turn();
     if (!metrics) return undefined;
     if (running() && tracker.lastValue !== undefined) return tracker.lastValue;
+    // Idle: the session is not generating, so the rate is zero instead of
+    // freezing on the last step's reading (the chart does the same).
+    if (!running()) return 0;
     return metrics.steps[metrics.steps.length - 1]?.rate ?? metrics.rate;
   });
 

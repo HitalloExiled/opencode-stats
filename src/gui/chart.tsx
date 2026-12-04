@@ -31,13 +31,13 @@ import {
 import { useLocale, useT } from "./i18n";
 import chartCss from "./chart.scss?inline";
 
-export type ChartRange = "1m" | "5m" | "15m";
+export type ChartRange = "1m" | "3m" | "5m";
 
 /** Minutes spanned by each sliding window, keyed by its range label. */
 const WINDOW_MINUTES: Record<ChartRange, number> = {
   "1m": 1,
+  "3m": 3,
   "5m": 5,
-  "15m": 15,
 };
 
 const CSS = chartCss;
@@ -133,9 +133,17 @@ export function RateChart(props: {
   const scaleMax = createMemo(() => chartScale(maxValue(visible()) ?? 0));
   const average = createMemo(() => averageValue(visible()));
 
-  const points = createMemo(() =>
-    normalizeSeries(visible(), domain().t0, domain().t1, Math.max(1, scaleMax())),
-  );
+  const points = createMemo(() => {
+    const { t0, t1 } = domain();
+    const base = normalizeSeries(visible(), t0, t1, Math.max(1, scaleMax()));
+    // While idle the sampler is off, so the series would end at the last
+    // positive rate; extend it flat to the right edge so the baseline drops to
+    // zero instead of freezing on the last reading.
+    if (!props.live && base.length > 0) {
+      base.push({ x: 1, y: 0, sample: { t: t1, value: 0, kind: "live" } });
+    }
+    return base;
+  });
 
   // The area fill only renders once the visible data reaches both edges of the
   // window and there are enough points to form a real area; otherwise it would
@@ -191,17 +199,17 @@ export function RateChart(props: {
             </button>
             <button
               type="button"
+              classList={{ "is-active": props.range === "3m" }}
+              onClick={() => props.onRange("3m")}
+            >
+              {t("stats.window3m")}
+            </button>
+            <button
+              type="button"
               classList={{ "is-active": props.range === "5m" }}
               onClick={() => props.onRange("5m")}
             >
               {t("stats.window5m")}
-            </button>
-            <button
-              type="button"
-              classList={{ "is-active": props.range === "15m" }}
-              onClick={() => props.onRange("15m")}
-            >
-              {t("stats.window15m")}
             </button>
           </div>
         </div>
