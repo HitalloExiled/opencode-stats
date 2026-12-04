@@ -34,22 +34,26 @@ import {
   totalTokens,
   type ToolCall,
 } from "../metrics";
-import { LiveRateTracker } from "../live-rate";
 import {
   accumulatedTokens,
   compactionCheckpoints,
   contextSamples,
-  createRingBuffer,
   niceScale,
   stepSamples,
-  type RateSample,
-  type RingBuffer,
 } from "../history";
 import { RateChart, type ChartRange } from "./chart";
 import { ContextChart } from "./context-chart";
 import { CostChart } from "./cost-chart";
 import { Gauge } from "./gauge";
 import { useLocale, useT } from "./i18n";
+import {
+  acquireLiveSampler,
+  latestLiveSample,
+  liveSamplesFor,
+  liveStateFor,
+  pushLiveSample,
+  resetLiveTurn,
+} from "./live-store";
 import { StatsRpc, type PromptCapture } from "./contract";
 import { useObservability } from "./observability";
 import statsCss from "./stats.scss?inline";
@@ -99,32 +103,6 @@ const SYSTEM_COLORS = [
 // instead of snapping back to the defaults on every remount.
 const [range, setRange] = createSignal<ChartRange>("5m");
 const [tokenView, setTokenView] = createSignal<"processed" | "context">("context");
-
-// Per-session live state that survives a remount (or a session switch) so the
-// chart never clears when the panel is reopened: the buffer, tracker, and the
-// step/turn bookkeeping are kept in a module-level store keyed by session id.
-type LiveState = {
-  buffer: RingBuffer;
-  tracker: LiveRateTracker;
-  finalizedStep: string | undefined;
-  turnKey: string | undefined;
-};
-
-const liveStore = new Map<string, LiveState>();
-
-function getLiveState(sessionID: string): LiveState {
-  let state = liveStore.get(sessionID);
-  if (!state) {
-    state = {
-      buffer: createRingBuffer(300),
-      tracker: new LiveRateTracker(),
-      finalizedStep: undefined,
-      turnKey: undefined,
-    };
-    liveStore.set(sessionID, state);
-  }
-  return state;
-}
 
 export function StatsView(props: { session: MountedSession }) {
   const ctx = usePlugin();
@@ -179,40 +157,31 @@ export function StatsView(props: { session: MountedSession }) {
   const contextMarks = createMemo(() => compactionCheckpoints(timeline(), contextSeries()));
   const contextAccumulated = createMemo(() => accumulatedTokens(contextSeries()));
 
-  const liveState = getLiveState(session.id ?? "none");
-  const [liveSamples, setLiveSamples] = createSignal<RateSample[]>([]);
-  onMount(() => setLiveSamples(liveState.buffer.values()));
-
-  createEffect(
-    on(
-      () => turnMetrics()?.promptID ?? "none",
-      (key) => {
-        if (key === liveState.turnKey) return;
-        liveState.turnKey = key;
-        liveState.buffer.clear();
-        liveState.finalizedStep = undefined;
-        liveState.tracker.reset();
-        setLiveSamples([]);
-      },
-      { defer: true },
-    ),
-  );
+  // Live samples live in a module store shared with the header strip, so both
+  // read one source and reopening the panel keeps the current turn's samples.
+  const liveKey = session.id ?? "none";
+  const liveState = liveStateFor(liveKey);
+  const liveSamples = liveSamplesFor(liveKey);
 
   createEffect(() => {
+    if (!enabled() || observability.hidden()) return;
+    const release = acquireLiveSampler(liveKey, {
+      enabled: () => enabled(),
+      running: () => running(),
+      last: () => {
+        const turn = lastTurn();
+        return turn?.assistants[turn.assistants.length - 1];
+      },
+      turnKey: () => lastTurn()?.prompt?.id ?? "none",
+    });
+    onCleanup(release);
+  });
+
+  // The panel keeps its own 333 ms clock while generating so the turn duration
+  // and reasoning counters move; the samples come from the shared sampler.
+  createEffect(() => {
     if (!enabled() || observability.hidden() || !running()) return;
-    const timer = setInterval(() => {
-      const time = Date.now();
-      setNow(time);
-      const turn = lastTurn();
-      const last = turn?.assistants[turn.assistants.length - 1];
-      // Keep sampling while the agent is active so the window keeps running
-      // through prefill and tool wait: the rate is the interval rate, the held
-      // rate (prefill) or zero (tool wait).
-      const rate = last ? liveState.tracker.update(last, time) : liveState.tracker.lastValue ?? 0;
-      if (rate === undefined) return;
-      liveState.buffer.push({ t: time, value: rate, kind: "live", stepID: last ? String(last.id) : undefined });
-      setLiveSamples(liveState.buffer.values());
-    }, 333);
+    const timer = setInterval(() => setNow(Date.now()), 333);
     onCleanup(() => clearInterval(timer));
   });
 
@@ -227,8 +196,7 @@ export function StatsView(props: { session: MountedSession }) {
     liveState.finalizedStep = id;
     const step = stepMetrics(last);
     if (step.rate === undefined || last.time.streamed === undefined) return;
-    liveState.buffer.push({ t: last.time.streamed, value: step.rate, kind: "step", stepID: id });
-    setLiveSamples(liveState.buffer.values());
+    pushLiveSample(liveKey, { t: last.time.streamed, value: step.rate, kind: "step", stepID: id });
   });
 
   createEffect(() => {
@@ -352,10 +320,7 @@ export function StatsView(props: { session: MountedSession }) {
   const toggle = async (next: boolean) => {
     const result = await observability.setEnabled(next);
     if (!result) return;
-    liveState.buffer.clear();
-    liveState.finalizedStep = undefined;
-    liveState.tracker.reset();
-    setLiveSamples([]);
+    resetLiveTurn(liveKey);
     if (next) {
       void refreshFull();
       void loadCapture();
@@ -367,8 +332,11 @@ export function StatsView(props: { session: MountedSession }) {
   const currentRate = createMemo(() => {
     const metrics = turnMetrics();
     if (!metrics) return undefined;
-    const lastLive = liveSamples().at(-1);
-    if (running() && lastLive !== undefined) return lastLive.value;
+    // Idle: the gauge drops to zero like the chart; the last step's rate is
+    // only a fallback while the first live sample of a new turn is missing.
+    if (!running()) return 0;
+    const lastLive = latestLiveSample(liveSamples());
+    if (lastLive !== undefined) return lastLive.value;
     const last = metrics.steps[metrics.steps.length - 1];
     return last?.rate ?? metrics.rate;
   });

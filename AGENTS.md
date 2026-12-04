@@ -278,7 +278,11 @@ classificado; documente isso se for adicionar um fallback.
   prompt não chama a RPC. O sampler de ~3 Hz, o fetch de `session.context` e o
   ponto exato do passo só rodam com ela ligada e com o documento visível.
 - O ring buffer de tok/s guarda 300 amostras por turno, amostra a ~3 Hz enquanto
-  `running` (333 ms; o tick da faixa do header é 66 ms). A taxa ao vivo é a taxa
+  `running` (333 ms). O gráfico (`stats.tsx`) e a faixa do cabeçalho
+  (`header.tsx`) **compartilham** o store de `src/gui/live-store.ts`: um único
+  sampler de 333 ms por sessão, refcountado entre os dois consumidores, então os
+  dois leem as mesmas amostras e nunca divergem. O tick de 66 ms do header só
+  atualiza `now` (duração). A taxa ao vivo é a taxa
   de intervalo (tokens do último intervalo ÷ o intervalo) via `LiveRateTracker`
   (`src/live-rate.ts`): em prefill a última taxa é mantida e a linha do gráfico
   fica plana em vez de cair; quando o agente espera um tool (`running`) a taxa
@@ -288,7 +292,7 @@ classificado; documente isso se for adicionar um fallback.
   escala do gauge só
   cresce (`niceScale`); o eixo Y do gráfico é dinâmico (`chartScale`), calculado
   a partir do pico e da média das amostras **dentro da janela exibida**
-  (1m/5m/15m), então os rótulos precisam ser reativos.
+  (1m/3m/5m), então os rótulos precisam ser reativos.
   A janela deslizante combina os pontos exatos de todos os passos com as
   amostras ao vivo do turno atual (ordenado, com o passo logo após o ao vivo em
   caso de empate). O domínio é a janela fixa `[now - minutos, now]`: períodos
@@ -302,9 +306,9 @@ classificado; documente isso se for adicionar um fallback.
   renderização para; quando novos dados chegam após uma pausa, um efeito
   resincroniza o `now` ao tempo do último sample para a janela não ficar
   atrasada. O rótulo do eixo X esquerdo mostra o horário local do início da
-  janela (`formatClock`). A faixa do cabeçalho (`header.tsx`) também mantém a
-  taxa a cada tick (mantida em prefill, zero em espera de tool) em vez de
-  congelar no último valor.
+  janela (`formatClock`). Sessão ociosa: o header e o gauge mostram `0` e o
+  gráfico desenha uma linha zero plana (queda no último sample visível + reta
+  até a borda direita), com o mesmo valor lido do store compartilhado.
 - O gráfico de crescimento do contexto (`src/gui/context-chart.tsx`) usa um
   ponto por request da timeline (`input + cache.read + cache.write`) e desenha
   uma linha vertical em cada compactação `completed` — checkpoint visual, sem

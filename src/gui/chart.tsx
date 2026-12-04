@@ -1,7 +1,7 @@
 /**
  * Line + area chart for the tok/s history.
  *
- * The chart draws a fixed window of the last 1, 5 or 15 minutes, mixing the
+ * The chart draws a fixed window of the last 1, 3 or 5 minutes, mixing the
  * exact point of every completed step with the live samples of the current turn,
  * so the window keeps running while the agent is active (prefill and tool wait
  * included). Idle periods and pre-activity show a flat zero baseline: the
@@ -137,9 +137,14 @@ export function RateChart(props: {
     const { t0, t1 } = domain();
     const base = normalizeSeries(visible(), t0, t1, Math.max(1, scaleMax()));
     // While idle the sampler is off, so the series would end at the last
-    // positive rate; extend it flat to the right edge so the baseline drops to
-    // zero instead of freezing on the last reading.
+    // positive rate. Extend it with a flat zero baseline: drop to zero at the
+    // last sample and stay flat to the right edge, so a stopped session reads
+    // as stopped instead of a slow decay toward zero.
     if (!props.live && base.length > 0) {
+      const last = base[base.length - 1]!;
+      if (last.sample.value > 0) {
+        base.push({ x: last.x, y: 0, sample: { t: last.sample.t, value: 0, kind: "live" } });
+      }
       base.push({ x: 1, y: 0, sample: { t: t1, value: 0, kind: "live" } });
     }
     return base;
