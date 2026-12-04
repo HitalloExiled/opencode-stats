@@ -2,7 +2,14 @@
  * Live tok/s at a fixed pace: the rate is the tokens generated in the last
  * interval (chars ÷ 4 over the elapsed time). When nothing is generated
  * during prefill the last rate is held, so the chart stays flat instead of
- * dipping. When the agent is waiting on a tool the rate drops to zero.
+ * dipping. When the agent is waiting on a tool the rate is zero.
+ *
+ * The provider delivers a tool call's whole input in one event when the
+ * response body ends (there are no input deltas), so the tick that first sees
+ * it would report the entire input as a single 333 ms burst. That burst lands
+ * exactly when the tool starts running; checking the wait first and skipping
+ * the interval once the response ended keeps it out of the live rate. The
+ * step's exact point still counts those tokens when the step completes.
  */
 
 import type { SessionMessageAssistant } from "@opencode/client";
@@ -16,11 +23,11 @@ export class LiveRateTracker {
   private heldRate: number | undefined;
 
   /**
-   * Advance with the last assistant step. Returns the rate to show: the
-   * interval rate when new tokens arrived since the previous tick, zero when
-   * the agent is waiting on a tool, otherwise the last rate. The baseline
-   * resets on each step, but the held rate survives, so the next step's
-   * prefill keeps the previous step's rate.
+   * Advance with the last assistant step. Returns the rate to show: zero while
+   * the agent waits on a tool, the rate held through prefill and the end of the
+   * response, or the interval rate when new tokens arrived since the previous
+   * tick. The baseline resets on each step, but the held rate survives, so the
+   * next step's prefill keeps the previous step's rate.
    */
   update(last: SessionMessageAssistant, now: number): number | undefined {
     const stepID = String(last.id);
@@ -30,7 +37,22 @@ export class LiveRateTracker {
       this.prevNow = undefined;
     }
     const chars = messageChars(last);
+    // Tool input arrives whole, so it cannot be measured per tick. The tool is
+    // executing (or about to): the agent is not generating → zero.
+    if (isToolWaiting(last)) {
+      this.prevChars = chars;
+      this.prevNow = now;
+      this.heldRate = 0;
+      return 0;
+    }
     if (this.prevChars === undefined || this.prevNow === undefined) {
+      this.prevChars = chars;
+      this.prevNow = now;
+      return this.heldRate;
+    }
+    // The response body ended: the remaining input (the tool call) can arrive
+    // in one burst, so there is no live interval left to measure.
+    if (last.time.streamed !== undefined) {
       this.prevChars = chars;
       this.prevNow = now;
       return this.heldRate;
@@ -38,15 +60,8 @@ export class LiveRateTracker {
     const rate = intervalLiveRate(chars, now, this.prevChars, this.prevNow);
     this.prevChars = chars;
     this.prevNow = now;
-    if (rate !== undefined) {
-      this.heldRate = rate;
-      return rate;
-    }
-    if (isToolWaiting(last)) {
-      this.heldRate = 0;
-      return 0;
-    }
-    return this.heldRate;
+    if (rate !== undefined) this.heldRate = rate;
+    return rate ?? this.heldRate;
   }
 
   /** Last emitted rate, used to hold through prefill and tool wait. */

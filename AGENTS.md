@@ -291,7 +291,12 @@ classificado; documente isso se for adicionar um fallback.
   de intervalo (tokens do último intervalo ÷ o intervalo) via `LiveRateTracker`
   (`src/live-rate.ts`): em prefill a última taxa é mantida e a linha do gráfico
   fica plana em vez de cair; quando o agente espera um tool (`running`) a taxa
-  cai para zero. O sampler empurra uma amostra ao vivo a cada tick enquanto o
+  cai para zero. O provider entrega a entrada do tool inteira num único evento,
+  quando o corpo da resposta termina (não há deltas de input), então o tracker
+  checa a espera **antes** do intervalo e ignora o intervalo depois de
+  `time.streamed`: o input não vira um pico de milhares de tok/s no gráfico, e
+  o ponto exato do passo continua contando esses tokens quando ele completa. O
+  sampler empurra uma amostra ao vivo a cada tick enquanto o
   agente está ativo — inclusive em prefill e em espera de tool — para a janela
   nunca congelar no último valor; o ponto exato entra quando o passo completa. A
   escala do gauge só
