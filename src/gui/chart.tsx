@@ -1,16 +1,17 @@
 /**
  * Line + area chart for the tok/s history.
  *
- * The chart draws a sliding window of the last 1, 5 or 15 minutes, mixing the
+ * The chart draws a fixed window of the last 1, 5 or 15 minutes, mixing the
  * exact point of every completed step with the live samples of the current turn,
  * so the window keeps running while the agent is active (prefill and tool wait
- * included). The domain spans the samples that are present in the window (or the
- * whole series when the window is empty), so idle periods never leave empty
- * space around the data. The y axis and the average are derived from the samples
- * actually shown. The area fill only renders once the data covers the whole
- * window and there are enough points for a real area; otherwise it would read
- * as an empty blob. The chart is plain SVG so the GUI bundle carries no chart
- * dependency.
+ * included). Idle periods and pre-activity show a flat zero baseline: the
+ * rate only rises while the agent is producing. The y axis and the average are
+ * derived from the samples actually shown. The area fill only renders once the
+ * visible data reaches both edges of the window and there are enough points for
+ * a real area; otherwise it would read as an empty blob. The 33 ms clock stops
+ * once the last point > 0 leaves the window, so an idle session costs no
+ * re-renders; when data arrives after a pause the window jumps to the newest
+ * sample. The chart is plain SVG so the GUI bundle carries no chart dependency.
  */
 
 import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
@@ -20,11 +21,11 @@ import {
   areaPath,
   averageValue,
   chartScale,
+  isWindowFull,
   linePath,
   maxValue,
   normalizeSeries,
   stepPointIndices,
-  windowDomain,
   type RateSample,
 } from "../history";
 import { useLocale, useT } from "./i18n";
@@ -63,10 +64,6 @@ export function RateChart(props: {
   // The window slides with real time; the panel's clock only ticks while the
   // session is running, so the chart keeps its own to stay live when idle.
   const [now, setNow] = createSignal(Date.now());
-  createEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 33);
-    onCleanup(() => clearInterval(timer));
-  });
 
   // Measure the card and redraw at that width. A fixed viewBox with
   // `width: 100%` scaled the whole drawing (text, strokes and dots) when the
@@ -93,7 +90,12 @@ export function RateChart(props: {
     ),
   );
 
-  const domain = createMemo(() => windowDomain(samples(), now(), WINDOW_MINUTES[props.range]!));
+  // The domain is a fixed window over real time; idle and pre-activity periods
+  // stay in it as a flat zero baseline instead of shrinking the axis.
+  const domain = createMemo(() => {
+    const t1 = now();
+    return { t0: t1 - WINDOW_MINUTES[props.range] * 60_000, t1 };
+  });
 
   // The axis and the average describe what is actually drawn: the turn's
   // samples or the whole session. Counting points outside the domain would
@@ -105,6 +107,29 @@ export function RateChart(props: {
     );
   });
 
+  // The chart only keeps updating while some visible point is positive; once
+  // the last point > 0 leaves the window the drawing is static until new data
+  // arrives (the re-sync effect below jumps the window to it).
+  const hasPoint = createMemo(() => visible().some((sample) => sample.value > 0));
+
+  createEffect(() => {
+    if (!hasPoint()) return;
+    const timer = setInterval(() => setNow(Date.now()), 33);
+    onCleanup(() => clearInterval(timer));
+  });
+
+  // The samples are sorted by time, so the newest one is the last. When data
+  // arrives after a pause, jump `now` to it so the fixed window never lags
+  // behind the activity.
+  const latestT = createMemo(() => {
+    const last = samples()[samples().length - 1];
+    return last !== undefined && Number.isFinite(last.t) ? last.t : undefined;
+  });
+  createEffect(() => {
+    const t = latestT();
+    if (t !== undefined && t > now()) setNow(t);
+  });
+
   const scaleMax = createMemo(() => chartScale(maxValue(visible()) ?? 0));
   const average = createMemo(() => averageValue(visible()));
 
@@ -112,21 +137,12 @@ export function RateChart(props: {
     normalizeSeries(visible(), domain().t0, domain().t1, Math.max(1, scaleMax())),
   );
 
-  // The area fill only renders once the data covers the whole window (the
-  // oldest sample at or before the window start, with the newest inside it)
-  // and there are enough points to form a real area; otherwise it would read
-  // as an empty blob.
+  // The area fill only renders once the visible data reaches both edges of the
+  // window and there are enough points to form a real area; otherwise it would
+  // read as an empty blob.
   const windowFull = createMemo(() => {
-    const t0Window = now() - WINDOW_MINUTES[props.range] * 60_000;
-    const first = samples()[0];
-    const last = samples()[samples().length - 1];
-    return (
-      points().length >= 3 &&
-      first !== undefined &&
-      last !== undefined &&
-      first.t <= t0Window &&
-      last.t >= t0Window
-    );
+    const { t0, t1 } = domain();
+    return isWindowFull(visible(), t0, t1);
   });
 
   const line = createMemo(() => linePath(points(), pw(), PH));
@@ -239,12 +255,6 @@ export function RateChart(props: {
               </Show>
             </Show>
           </g>
-
-          <Show when={points().length === 0}>
-            <text class="stats-chart-empty" x={width() / 2} y={TOP + PH / 2} text-anchor="middle">
-              {t("stats.noSamples")}
-            </text>
-          </Show>
 
           <text class="stats-chart-axis" x={LEFT} y={H - 4} text-anchor="start">
             {formatClock(domain().t0, locale)}

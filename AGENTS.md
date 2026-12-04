@@ -291,12 +291,17 @@ classificado; documente isso se for adicionar um fallback.
   (1m/5m/15m), então os rótulos precisam ser reativos.
   A janela deslizante combina os pontos exatos de todos os passos com as
   amostras ao vivo do turno atual (ordenado, com o passo logo após o ao vivo em
-  caso de empate), de modo que a borda direita avança enquanto o agente está
-  ativo. O gráfico da janela mantém um clock próprio de ~30 Hz (33 ms; o `now`
-  do painel só ticka com `running`), então a janela deslisa mesmo com a sessão
-  ociosa. O domínio se adapta às amostras presentes na janela (`windowDomain`),
-  para que períodos de ociosidade não deixem espaço vazio no eixo X; o rótulo
-  do eixo X esquerdo mostra o horário local do início da
+  caso de empate). O domínio é a janela fixa `[now - minutos, now]`: períodos
+  de ociosidade e pré-atividade aparecem como uma linha zero plana (o grid já
+  desenha a linha de y=0) e o eixo Y e a média saem apenas das amostras
+  visíveis. O preenchimento da área só aparece quando os dados visíveis
+  alcançam as duas bordas da janela (`isWindowFull`, com tolerância de 2 s
+  para o tick do sampler) e há pelo menos 3 pontos. O gráfico mantém um clock
+  próprio de 33 ms que só roda enquanto houver um ponto visível com valor
+  positivo (`hasPoint`): assim que o último ponto > 0 sai da janela a
+  renderização para; quando novos dados chegam após uma pausa, um efeito
+  resincroniza o `now` ao tempo do último sample para a janela não ficar
+  atrasada. O rótulo do eixo X esquerdo mostra o horário local do início da
   janela (`formatClock`). A faixa do cabeçalho (`header.tsx`) também mantém a
   taxa a cada tick (mantida em prefill, zero em espera de tool) em vez de
   congelar no último valor.
