@@ -47,12 +47,12 @@ import { CostChart } from "./cost-chart";
 import { Gauge } from "./gauge";
 import { useLocale, useT } from "./i18n";
 import {
-  acquireLiveSampler,
   latestLiveSample,
   liveSamplesFor,
   liveStateFor,
   pushLiveSample,
   resetLiveTurn,
+  trackLiveSession,
 } from "./live-store";
 import { StatsRpc, type PromptCapture } from "./contract";
 import { useObservability } from "./observability";
@@ -157,25 +157,14 @@ export function StatsView(props: { session: MountedSession }) {
   const contextMarks = createMemo(() => compactionCheckpoints(timeline(), contextSeries()));
   const contextAccumulated = createMemo(() => accumulatedTokens(contextSeries()));
 
-  // Live samples live in a module store shared with the header strip, so both
-  // read one source and reopening the panel keeps the current turn's samples.
-  const liveKey = session.id ?? "none";
+  // Live samples live in a module store fed by the shared ticker, keyed by the
+  // session key so the state follows the session across remounts. Setup already
+  // registers every open tab; re-registering the routed session is an
+  // idempotent fallback that also refreshes its server reference.
+  const liveKey = session.key;
   const liveState = liveStateFor(liveKey);
   const liveSamples = liveSamplesFor(liveKey);
-
-  createEffect(() => {
-    if (!enabled() || observability.hidden()) return;
-    const release = acquireLiveSampler(liveKey, {
-      enabled: () => enabled(),
-      running: () => running(),
-      last: () => {
-        const turn = lastTurn();
-        return turn?.assistants[turn.assistants.length - 1];
-      },
-      turnKey: () => lastTurn()?.prompt?.id ?? "none",
-    });
-    onCleanup(release);
-  });
+  createEffect(() => trackLiveSession(props.session));
 
   // The panel keeps its own 333 ms clock while generating so the turn duration
   // and reasoning counters move; the samples come from the shared sampler.

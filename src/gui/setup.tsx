@@ -7,7 +7,7 @@
  *               or the session panel menu, closable like a normal tab).
  */
 
-import { createMemo, Match, Show, Switch } from "solid-js";
+import { createEffect, createMemo, Match, Show, Switch } from "solid-js";
 import type {
   Panel as PanelType,
   PanelTab,
@@ -17,6 +17,7 @@ import type {
 import { Command, MenuItem, Panel } from "@opencode/plugin/gui";
 
 import { PromptView } from "./prompt";
+import { trackLiveSession } from "./live-store";
 import {
   observabilityEnabled,
   refreshObservability,
@@ -32,6 +33,14 @@ export function setup(ctx: SetupContext<never>): void {
   // locale from the setup context directly instead.
   const text = (pt: string, en: string): string =>
     (ctx.locale.locale() ?? "").toLowerCase().startsWith("pt") ? pt : en;
+
+  // Sample every session in an open tab, not only the routed one: a turn keeps
+  // producing live points while another session is being viewed (the panel
+  // unmounts on a route change and must not stop the sampler). Entries are
+  // never removed; switching back keeps the current turn's chart.
+  createEffect(() => {
+    for (const session of ctx.sessions.list()) trackLiveSession(session);
+  });
 
   const statsTab = createMemo<PanelTab>(() => ({
     id: statsTabID,

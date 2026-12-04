@@ -191,8 +191,9 @@ classificado; documente isso se for adicionar um fallback.
     comando ou pelo menu do painel;
   - `prompt` — abre pelo comando/menu, renderiza `PromptView` quando está em
     `input.open`.
-  O `render` é keyed por `props.session.key` para zerar buffers ao trocar de
-  sessão. O setup também registra o comando **Ativar/Desativar observabilidade**
+  O `render` é keyed por `props.session.key` para remontar a view na troca de
+  sessão (o store de amostras é por chave e sobrevive à troca). O setup também
+  registra o comando **Ativar/Desativar observabilidade**
   (título reativo pelo signal); a entrada de menu correspondente foi removida —
   o toggle fica no cabeçalho da aba Estatísticas e na paleta de comandos.
 - `src/gui/prompt.tsx` renderiza cada parte com `ctx.ui.Markdown` (componente do
@@ -278,11 +279,15 @@ classificado; documente isso se for adicionar um fallback.
   prompt não chama a RPC. O sampler de ~3 Hz, o fetch de `session.context` e o
   ponto exato do passo só rodam com ela ligada e com o documento visível.
 - O ring buffer de tok/s guarda 300 amostras por turno, amostra a ~3 Hz enquanto
-  `running` (333 ms). O gráfico (`stats.tsx`) e a faixa do cabeçalho
-  (`header.tsx`) **compartilham** o store de `src/gui/live-store.ts`: um único
-  sampler de 333 ms por sessão, refcountado entre os dois consumidores, então os
-  dois leem as mesmas amostras e nunca divergem. O tick de 66 ms do header só
-  atualiza `now` (duração). A taxa ao vivo é a taxa
+  `running` (333 ms). O store de `src/gui/live-store.ts` é **um só por app**:
+  um ticker de 333 ms percorre o registry de sessões (chave `session.key`),
+  alimentado pelo `setup` com `ctx.sessions.list()` e re-registrado pelos
+  views. As entradas não são removidas ao trocar de rota, então um turno que
+  continua no servidor segue amostrando enquanto outra sessão está aberta — e
+  reabrir o painel mantém o gráfico. Cada tick lê `status`/`message.list` da
+  própria sessão fora de escopo reativo; sessão ociosa não é lida (o gráfico
+  desenha a linha zero). O tick de 66 ms do header só atualiza `now`
+  (duração). A taxa ao vivo é a taxa
   de intervalo (tokens do último intervalo ÷ o intervalo) via `LiveRateTracker`
   (`src/live-rate.ts`): em prefill a última taxa é mantida e a linha do gráfico
   fica plana em vez de cair; quando o agente espera um tool (`running`) a taxa

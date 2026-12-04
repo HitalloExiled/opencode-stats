@@ -1,23 +1,25 @@
 /**
- * Per-session live tok/s store shared by the stats panel and the header strip.
+ * Per-session live tok/s store.
  *
- * The header and the chart used to own independent LiveRateTracker instances
- * (ticking at 66 ms and 333 ms), so they could disagree on the current rate —
- * when the session went idle the strip fell back to the last step's average
- * while the chart kept the last interval sample. This module keeps one tracker
- * and one ring buffer per session and runs a single 333 ms sampler while any
- * consumer (panel or header) is mounted, so both read the same samples.
+ * A single 333 ms ticker samples every session the app has seen, so a turn
+ * keeps producing points while another session is routed (the panel unmounts
+ * on a route change, and a sampler tied to that component would stop). The
+ * registry is fed by `setup` from `ctx.sessions.list()` and, as an idempotent
+ * fallback, by the views themselves. Entries are never removed: switching away
+ * and back keeps the current turn's samples, which is what makes reopening the
+ * panel show the chart instead of clearing it.
  *
- * The map lives at module scope, so the state survives a remount and a session
- * switch: reopening the panel keeps the current turn's samples instead of
- * clearing the chart.
+ * Each entry reads its own session's synced data directly, outside a reactive
+ * owner, so no component scope can dispose it. The map lives at module scope.
  */
 
 import { createSignal, type Accessor } from "solid-js";
-import type { SessionMessageAssistant } from "@opencode/client";
+import type { ServerRef, SessionRef } from "@opencode/plugin/gui";
 
 import { createRingBuffer, type RateSample, type RingBuffer } from "../history";
 import { LiveRateTracker } from "../live-rate";
+import { findTurns, lastAssistantTurn, type Turn } from "../metrics";
+import { observabilityEnabled, observabilityHidden } from "./observability";
 
 /** How often the shared sampler pushes a live point. */
 const SAMPLE_MS = 333;
@@ -32,31 +34,27 @@ export type LiveState = {
   turnKey: string | undefined;
 };
 
-/** Accessors the shared sampler needs from a mounted consumer. */
-export type LiveDeps = {
-  /** Observability toggle; sampling pauses while it is off. */
-  enabled: () => boolean;
-  /** Session status; live points are only pushed while a turn is generating. */
-  running: () => boolean;
-  /** Last assistant step of the latest turn. */
-  last: () => SessionMessageAssistant | undefined;
-  /** Identity of the current turn (a new key resets the buffer). */
-  turnKey: () => string | undefined;
+/** What the ticker needs from a session; kept minimal so a closed tab still works. */
+type SessionSnapshot = {
+  id: string;
+  server: ServerRef;
 };
 
 type Entry = {
+  session: SessionSnapshot | undefined;
   state: LiveState;
   samples: [Accessor<RateSample[]>, (samples: RateSample[]) => void];
-  consumers: Set<LiveDeps>;
-  timer: ReturnType<typeof setInterval> | undefined;
 };
 
 const store = new Map<string, Entry>();
+let timer: ReturnType<typeof setInterval> | undefined;
+let suspended = false;
 
-function entryFor(sessionID: string): Entry {
-  let entry = store.get(sessionID);
+function entryFor(key: string): Entry {
+  let entry = store.get(key);
   if (!entry) {
     entry = {
+      session: undefined,
       state: {
         buffer: createRingBuffer(SAMPLE_CAPACITY),
         tracker: new LiveRateTracker(),
@@ -64,22 +62,20 @@ function entryFor(sessionID: string): Entry {
         turnKey: undefined,
       },
       samples: createSignal<RateSample[]>([]),
-      consumers: new Set(),
-      timer: undefined,
     };
-    store.set(sessionID, entry);
+    store.set(key, entry);
   }
   return entry;
 }
 
 /** Shared per-session state (buffer, tracker and turn bookkeeping). */
-export function liveStateFor(sessionID: string): LiveState {
-  return entryFor(sessionID).state;
+export function liveStateFor(key: string): LiveState {
+  return entryFor(key).state;
 }
 
 /** Reactive snapshot of the session's live samples. */
-export function liveSamplesFor(sessionID: string): Accessor<RateSample[]> {
-  return entryFor(sessionID).samples[0];
+export function liveSamplesFor(key: string): Accessor<RateSample[]> {
+  return entryFor(key).samples[0];
 }
 
 /** Newest sample by timestamp: exact step points can be appended out of order. */
@@ -92,15 +88,20 @@ export function latestLiveSample(samples: readonly RateSample[]): RateSample | u
 }
 
 /** Appends one sample (live tick or exact step point) and notifies readers. */
-export function pushLiveSample(sessionID: string, sample: RateSample): void {
-  const entry = entryFor(sessionID);
+export function pushLiveSample(key: string, sample: RateSample): void {
+  const entry = entryFor(key);
   entry.state.buffer.push(sample);
   entry.samples[1](entry.state.buffer.values());
 }
 
 /** Clears the session's samples (observability toggled off). */
-export function resetLiveTurn(sessionID: string): void {
-  const entry = entryFor(sessionID);
+export function resetLiveTurn(key: string): void {
+  const entry = store.get(key);
+  if (!entry) return;
+  clearState(entry);
+}
+
+function clearState(entry: Entry): void {
   entry.state.turnKey = undefined;
   entry.state.finalizedStep = undefined;
   entry.state.buffer.clear();
@@ -108,55 +109,86 @@ export function resetLiveTurn(sessionID: string): void {
   entry.samples[1]([]);
 }
 
-function tick(entry: Entry): void {
-  const deps = entry.consumers.values().next().value as LiveDeps | undefined;
-  if (!deps) return;
-  const { state } = entry;
-  // A new turn starts a new series, whether or not it is already generating.
-  const key = deps.turnKey();
-  if (key !== state.turnKey) {
-    state.turnKey = key;
-    state.finalizedStep = undefined;
-    state.buffer.clear();
-    state.tracker.reset();
-    entry.samples[1](state.buffer.values());
+/**
+ * Registers (or refreshes) the session a view is showing. Idempotent, and it
+ * starts the shared ticker on the first session; entries stay after the view
+ * unmounts so a background turn keeps collecting.
+ */
+export function trackLiveSession(session: SessionRef): void {
+  const entry = entryFor(session.key);
+  entry.session = { id: session.id, server: session.server };
+  if (timer === undefined) {
+    timer = setInterval(tick, SAMPLE_MS);
   }
-  if (!deps.enabled() || !deps.running()) return;
-  const time = Date.now();
-  const last = deps.last();
-  const rate = last ? state.tracker.update(last, time) : (state.tracker.lastValue ?? 0);
-  if (rate === undefined) return;
-  state.buffer.push({
-    t: time,
-    value: rate,
-    kind: "live",
-    stepID: last ? String(last.id) : undefined,
-  });
-  entry.samples[1](state.buffer.values());
-}
-
-function start(entry: Entry): void {
-  if (entry.timer !== undefined) return;
-  entry.timer = setInterval(() => tick(entry), SAMPLE_MS);
-}
-
-function stop(entry: Entry): void {
-  if (entry.timer === undefined) return;
-  clearInterval(entry.timer);
-  entry.timer = undefined;
 }
 
 /**
- * Registers a consumer of the session's live samples and starts the shared
- * sampler. The returned function releases it; the timer stops once the last
- * consumer is gone, so no work runs with both the panel and the header closed.
+ * Advances one entry by a tick and returns the sample to publish. Pure enough
+ * to test: it only touches the passed state. A new turn clears the series;
+ * when idle nothing is pushed (the chart draws its own flat zero); during
+ * prefill the tracker holds the last rate.
  */
-export function acquireLiveSampler(sessionID: string, deps: LiveDeps): () => void {
-  const entry = entryFor(sessionID);
-  entry.consumers.add(deps);
-  start(entry);
-  return () => {
-    entry.consumers.delete(deps);
-    if (entry.consumers.size === 0) stop(entry);
+export function sampleLiveState(
+  state: LiveState,
+  input: { running: boolean; turn: Turn | undefined; now: number },
+): { sample: RateSample | undefined; cleared: boolean } {
+  const turnKey = input.turn?.prompt?.id ?? "none";
+  let cleared = false;
+  if (turnKey !== state.turnKey) {
+    state.turnKey = turnKey;
+    state.finalizedStep = undefined;
+    state.buffer.clear();
+    state.tracker.reset();
+    cleared = true;
+  }
+  if (!input.running) return { sample: undefined, cleared };
+
+  const last = input.turn?.assistants[input.turn.assistants.length - 1];
+  const rate = last ? state.tracker.update(last, input.now) : (state.tracker.lastValue ?? 0);
+  if (rate === undefined) return { sample: undefined, cleared };
+
+  const sample: RateSample = {
+    t: input.now,
+    value: rate,
+    kind: "live",
+    stepID: last ? String(last.id) : undefined,
   };
+  state.buffer.push(sample);
+  return { sample, cleared };
+}
+
+function sampleEntry(entry: Entry, now: number): void {
+  const session = entry.session;
+  if (!session) return;
+  const { server, id } = session;
+  // Idle sessions cost nothing: the chart draws its own flat zero and there is
+  // no new interval to measure.
+  if (server.data.session.status(id) !== "running") return;
+  const messages = server.data.session.message.list(id);
+  const turn = lastAssistantTurn(findTurns(messages));
+  const result = sampleLiveState(entry.state, { running: true, turn, now });
+  if (result.cleared || result.sample) entry.samples[1](entry.state.buffer.values());
+}
+
+function tick(): void {
+  // A hidden window or a disabled switch costs nothing and never samples.
+  if (observabilityHidden()) return;
+  if (!observabilityEnabled()) {
+    // Drop what was sampled before the switch went off, once.
+    if (!suspended) {
+      suspended = true;
+      for (const entry of store.values()) clearState(entry);
+    }
+    return;
+  }
+  suspended = false;
+  const now = Date.now();
+  for (const entry of store.values()) {
+    // A bad session/server must not stop the ticker for the others.
+    try {
+      sampleEntry(entry, now);
+    } catch {
+      // Ignore: the next tick retries.
+    }
+  }
 }

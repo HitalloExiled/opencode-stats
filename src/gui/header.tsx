@@ -13,7 +13,7 @@ import type { MountedSession } from "@opencode/plugin/gui";
 import { formatDuration, formatRate, formatTokens } from "../format";
 import { analyzeTurn, findTurns, lastAssistantTurn } from "../metrics";
 import { useLocale, useT } from "./i18n";
-import { acquireLiveSampler, latestLiveSample, liveSamplesFor } from "./live-store";
+import { latestLiveSample, liveSamplesFor, trackLiveSession } from "./live-store";
 import { useObservability } from "./observability";
 import headerCss from "./header.scss?inline";
 
@@ -39,25 +39,13 @@ export function StatsStrip(props: { session: MountedSession; active: boolean }) 
   );
   const lastTurn = createMemo(() => lastAssistantTurn(findTurns(messages())));
 
-  const liveKey = props.session.id ?? "none";
+  const liveKey = props.session.key;
   const liveSamples = liveSamplesFor(liveKey);
   const [now, setNow] = createSignal(Date.now());
 
-  // One sampler per session, shared with the stats panel: the strip and the
-  // chart read the same samples, so they can never disagree on the rate.
-  createEffect(() => {
-    if (!props.active || observability.hidden() || !observability.enabled()) return;
-    const release = acquireLiveSampler(liveKey, {
-      enabled: () => observability.enabled(),
-      running: () => running(),
-      last: () => {
-        const turn = lastTurn();
-        return turn?.assistants[turn.assistants.length - 1];
-      },
-      turnKey: () => lastTurn()?.prompt?.id ?? "none",
-    });
-    onCleanup(release);
-  });
+  // The shared ticker samples the session even while the strip is hidden;
+  // setup registers every open tab, and this keeps the routed one fresh.
+  createEffect(() => trackLiveSession(props.session));
 
   // The strip's own 66 ms tick only rewrites `now` so duration keeps moving;
   // the rate itself comes from the shared samples above.
