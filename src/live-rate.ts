@@ -1,8 +1,10 @@
 /**
  * Live tok/s at a fixed pace: the rate is the tokens generated in the last
  * interval (chars ÷ 4 over the elapsed time). When nothing is generated
- * during prefill the last rate is held, so the chart stays flat instead of
- * dipping. When the agent is waiting on a tool the rate is zero.
+ * during prefill the last positive rate is held, so the chart stays flat
+ * instead of dipping. While the agent is waiting on a tool the rate is zero,
+ * but that zero is not held: once the tool finishes, the prefill that follows
+ * shows the last rate instead of staying glued to zero.
  *
  * The provider delivers a tool call's whole input in one event when the
  * response body ends (there are no input deltas), so the tick that first sees
@@ -38,11 +40,12 @@ export class LiveRateTracker {
     }
     const chars = messageChars(last);
     // Tool input arrives whole, so it cannot be measured per tick. The tool is
-    // executing (or about to): the agent is not generating → zero.
+    // executing (or about to): the agent is not generating → zero. The last
+    // positive rate is kept apart, not overwritten, so the prefill after the
+    // tool holds that rate instead of staying at zero.
     if (isToolWaiting(last)) {
       this.prevChars = chars;
       this.prevNow = now;
-      this.heldRate = 0;
       return 0;
     }
     if (this.prevChars === undefined || this.prevNow === undefined) {
@@ -60,11 +63,11 @@ export class LiveRateTracker {
     const rate = intervalLiveRate(chars, now, this.prevChars, this.prevNow);
     this.prevChars = chars;
     this.prevNow = now;
-    if (rate !== undefined) this.heldRate = rate;
+    if (rate !== undefined && rate > 0) this.heldRate = rate;
     return rate ?? this.heldRate;
   }
 
-  /** Last emitted rate, used to hold through prefill and tool wait. */
+  /** Last positive rate, used to hold through prefill and the step gap. */
   get lastValue(): number | undefined {
     return this.heldRate;
   }
