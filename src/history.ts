@@ -11,7 +11,7 @@ import type {
   SessionMessageInfo,
 } from "@opencode/client";
 
-import { isAssistant, stepMetrics, type Turn } from "./metrics.js";
+import { isAssistant, stepMetrics } from "./metrics.js";
 
 export type RateSample = {
   /** Epoch milliseconds. */
@@ -74,62 +74,6 @@ export function stepSamples(messages: readonly SessionMessageInfo[]): RateSample
     .sort((a, b) => a.t - b.t);
 }
 
-/** Exact points for one turn plus the live samples collected for it. */
-export function samplesForTurn(turn: Turn | undefined, live: readonly RateSample[]): RateSample[] {
-  if (!turn) return [...live].sort((a, b) => a.t - b.t);
-  const exact = turn.assistants.flatMap((message) => {
-    const step = stepMetrics(message);
-    if (step.rate === undefined || message.time.streamed === undefined) return [];
-    return [
-      {
-        t: message.time.streamed,
-        value: step.rate,
-        kind: "step" as const,
-        stepID: String(message.id),
-      },
-    ];
-  });
-  return [...live, ...exact].sort((a, b) => a.t - b.t || (a.kind === "step" ? 1 : -1));
-}
-
-/**
- * Time span of the series on screen. The newest sample anchors the right edge,
- * so the line always reaches the border instead of stopping short until the
- * next 1 Hz tick; there is no fixed window that truncates the turn.
- */
-export function sampleDomain(
-  samples: readonly SeriesSample[],
-  now: number,
-): { t0: number; t1: number } {
-  const first = samples[0]?.t;
-  const last = samples[samples.length - 1]?.t;
-  const t1 = last ?? now;
-  const t0 = first ?? t1 - 60_000;
-  return { t0, t1: t1 > t0 ? t1 : t0 + 1000 };
-}
-
-/**
- * Sliding time window of `minutes` over the series. The window covers the last
- * `minutes` of real time; if the samples inside it don't span that whole span
- * (e.g. the session was idle for part of it), the domain adapts to the samples
- * that are present, the same way the turn range spans its own samples — there
- * is never empty space around the data. With no sample inside the window at all
- * it falls back to the full series.
- */
-export function windowDomain(
-  samples: readonly SeriesSample[],
-  now: number,
-  minutes: number,
-): { t0: number; t1: number } {
-  const t0Window = now - minutes * 60_000;
-  const t1Window = now;
-  const inWindow = samples.filter((sample) => sample.t >= t0Window && sample.t <= t1Window);
-  if (inWindow.length === 0) return sampleDomain(samples, now);
-  const t0 = inWindow[0]!.t;
-  const t1 = inWindow[inWindow.length - 1]!.t;
-  return { t0, t1: t1 > t0 ? t1 : t0 + 1000 };
-}
-
 export function averageValue(samples: readonly SeriesSample[]): number | undefined {
   const values = samples.map((sample) => sample.value).filter((value) => Number.isFinite(value) && value > 0);
   if (values.length === 0) return undefined;
@@ -148,6 +92,27 @@ export function lastValue(samples: readonly SeriesSample[]): number | undefined 
     if (sample && Number.isFinite(sample.value)) return sample.value;
   }
   return undefined;
+}
+
+/** Tolerance, in milliseconds, for a visible sample to count as covering an edge of the window. */
+export const WINDOW_FULL_EDGE_MS = 2_000;
+
+/**
+ * Whether the visible samples cover the whole window: at least three points,
+ * the first within `edgeMs` of the left edge and the last within `edgeMs` of
+ * the right edge. The tolerance absorbs the sampler tick, so the fill only
+ * appears once the data really reaches both borders of the fixed window.
+ */
+export function isWindowFull(
+  samples: readonly SeriesSample[],
+  t0: number,
+  t1: number,
+  edgeMs = WINDOW_FULL_EDGE_MS,
+): boolean {
+  if (samples.length < 3) return false;
+  const first = samples[0]!;
+  const last = samples[samples.length - 1]!;
+  return first.t <= t0 + edgeMs && last.t >= t1 - edgeMs;
 }
 
 /**

@@ -1,14 +1,17 @@
 /**
  * Line + area chart for the tok/s history.
  *
- * The turn range spans the whole current/last turn; the session range draws a
- * sliding window of the last 1, 5, 15 or 30 minutes, mixing the exact point of
- * every completed step with the live samples of the current turn, so the window
- * keeps running while the agent is active (prefill and tool wait included). The
- * domain spans the samples that are present in the window (or the whole series
- * when the window is empty), so idle periods never leave empty space around the
- * data. The y axis and the average are derived from the samples actually shown.
- * The chart is plain SVG so the GUI bundle carries no chart dependency.
+ * The chart draws a fixed window of the last 1, 3 or 5 minutes, mixing the
+ * exact point of every completed step with the live samples of the current turn,
+ * so the window keeps running while the agent is active (prefill and tool wait
+ * included). Idle periods and pre-activity show a flat zero baseline: the
+ * rate only rises while the agent is producing. The y axis and the average are
+ * derived from the samples actually shown. The area fill only renders once the
+ * visible data reaches both edges of the window and there are enough points for
+ * a real area; otherwise it would read as an empty blob. The 33 ms clock stops
+ * once the last point > 0 leaves the window, so an idle session costs no
+ * re-renders; when data arrives after a pause the window jumps to the newest
+ * sample. The chart is plain SVG so the GUI bundle carries no chart dependency.
  */
 
 import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
@@ -18,25 +21,23 @@ import {
   areaPath,
   averageValue,
   chartScale,
+  isWindowFull,
   linePath,
   maxValue,
   normalizeSeries,
-  sampleDomain,
   stepPointIndices,
-  windowDomain,
   type RateSample,
 } from "../history";
 import { useLocale, useT } from "./i18n";
 import chartCss from "./chart.scss?inline";
 
-export type ChartRange = "turn" | "1m" | "5m" | "15m" | "30m";
+export type ChartRange = "1m" | "3m" | "5m";
 
 /** Minutes spanned by each sliding window, keyed by its range label. */
-const WINDOW_MINUTES: Record<Exclude<ChartRange, "turn">, number> = {
+const WINDOW_MINUTES: Record<ChartRange, number> = {
   "1m": 1,
+  "3m": 3,
   "5m": 5,
-  "15m": 15,
-  "30m": 30,
 };
 
 const CSS = chartCss;
@@ -51,7 +52,6 @@ const PH = H - TOP - BOTTOM;
 const MIN_WIDTH = LEFT + RIGHT + 24;
 
 export function RateChart(props: {
-  turnSamples: readonly RateSample[];
   sessionSamples: readonly RateSample[];
   liveSamples: readonly RateSample[];
   live: boolean;
@@ -64,10 +64,6 @@ export function RateChart(props: {
   // The window slides with real time; the panel's clock only ticks while the
   // session is running, so the chart keeps its own to stay live when idle.
   const [now, setNow] = createSignal(Date.now());
-  createEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 33);
-    onCleanup(() => clearInterval(timer));
-  });
 
   // Measure the card and redraw at that width. A fixed viewBox with
   // `width: 100%` scaled the whole drawing (text, strokes and dots) when the
@@ -89,18 +85,17 @@ export function RateChart(props: {
   // live samples of the current turn (sorted, step after live on ties) so the
   // right edge keeps running while the agent is active.
   const samples = createMemo(() =>
-    props.range === "turn"
-      ? [...props.turnSamples]
-      : [...props.sessionSamples, ...props.liveSamples].sort(
-          (a, b) => a.t - b.t || (a.kind === "step" ? 1 : -1),
-        ),
+    [...props.sessionSamples, ...props.liveSamples].sort(
+      (a, b) => a.t - b.t || (a.kind === "step" ? 1 : -1),
+    ),
   );
 
-  const domain = createMemo(() =>
-    props.range === "turn"
-      ? sampleDomain(samples(), now())
-      : windowDomain(samples(), now(), WINDOW_MINUTES[props.range]!),
-  );
+  // The domain is a fixed window over real time; idle and pre-activity periods
+  // stay in it as a flat zero baseline instead of shrinking the axis.
+  const domain = createMemo(() => {
+    const t1 = now();
+    return { t0: t1 - WINDOW_MINUTES[props.range] * 60_000, t1 };
+  });
 
   // The axis and the average describe what is actually drawn: the turn's
   // samples or the whole session. Counting points outside the domain would
@@ -112,12 +107,56 @@ export function RateChart(props: {
     );
   });
 
+  // The chart only keeps updating while some visible point is positive; once
+  // the last point > 0 leaves the window the drawing is static until new data
+  // arrives (the re-sync effect below jumps the window to it).
+  const hasPoint = createMemo(() => visible().some((sample) => sample.value > 0));
+
+  createEffect(() => {
+    if (!hasPoint()) return;
+    const timer = setInterval(() => setNow(Date.now()), 33);
+    onCleanup(() => clearInterval(timer));
+  });
+
+  // The samples are sorted by time, so the newest one is the last. When data
+  // arrives after a pause, jump `now` to it so the fixed window never lags
+  // behind the activity.
+  const latestT = createMemo(() => {
+    const last = samples()[samples().length - 1];
+    return last !== undefined && Number.isFinite(last.t) ? last.t : undefined;
+  });
+  createEffect(() => {
+    const t = latestT();
+    if (t !== undefined && t > now()) setNow(t);
+  });
+
   const scaleMax = createMemo(() => chartScale(maxValue(visible()) ?? 0));
   const average = createMemo(() => averageValue(visible()));
 
-  const points = createMemo(() =>
-    normalizeSeries(visible(), domain().t0, domain().t1, Math.max(1, scaleMax())),
-  );
+  const points = createMemo(() => {
+    const { t0, t1 } = domain();
+    const base = normalizeSeries(visible(), t0, t1, Math.max(1, scaleMax()));
+    // While idle the sampler is off, so the series would end at the last
+    // positive rate. Extend it with a flat zero baseline: drop to zero at the
+    // last sample and stay flat to the right edge, so a stopped session reads
+    // as stopped instead of a slow decay toward zero.
+    if (!props.live && base.length > 0) {
+      const last = base[base.length - 1]!;
+      if (last.sample.value > 0) {
+        base.push({ x: last.x, y: 0, sample: { t: last.sample.t, value: 0, kind: "live" } });
+      }
+      base.push({ x: 1, y: 0, sample: { t: t1, value: 0, kind: "live" } });
+    }
+    return base;
+  });
+
+  // The area fill only renders once the visible data reaches both edges of the
+  // window and there are enough points to form a real area; otherwise it would
+  // read as an empty blob.
+  const windowFull = createMemo(() => {
+    const { t0, t1 } = domain();
+    return isWindowFull(visible(), t0, t1);
+  });
 
   const line = createMemo(() => linePath(points(), pw(), PH));
   const area = createMemo(() => areaPath(points(), pw(), PH));
@@ -146,8 +185,7 @@ export function RateChart(props: {
 
   const lastPoint = createMemo(() => points()[points().length - 1]);
 
-  const caption = () =>
-    props.range === "turn" ? t("stats.turnRange") : t(`stats.window${props.range}`);
+  const caption = () => t(`stats.window${props.range}`);
 
   return (
     <>
@@ -159,13 +197,6 @@ export function RateChart(props: {
           <div class="stats-chart-seg" role="group" aria-label={t("stats.history")}>
             <button
               type="button"
-              classList={{ "is-active": props.range === "turn" }}
-              onClick={() => props.onRange("turn")}
-            >
-              {t("stats.turnRange")}
-            </button>
-            <button
-              type="button"
               classList={{ "is-active": props.range === "1m" }}
               onClick={() => props.onRange("1m")}
             >
@@ -173,24 +204,17 @@ export function RateChart(props: {
             </button>
             <button
               type="button"
+              classList={{ "is-active": props.range === "3m" }}
+              onClick={() => props.onRange("3m")}
+            >
+              {t("stats.window3m")}
+            </button>
+            <button
+              type="button"
               classList={{ "is-active": props.range === "5m" }}
               onClick={() => props.onRange("5m")}
             >
               {t("stats.window5m")}
-            </button>
-            <button
-              type="button"
-              classList={{ "is-active": props.range === "15m" }}
-              onClick={() => props.onRange("15m")}
-            >
-              {t("stats.window15m")}
-            </button>
-            <button
-              type="button"
-              classList={{ "is-active": props.range === "30m" }}
-              onClick={() => props.onRange("30m")}
-            >
-              {t("stats.window30m")}
             </button>
           </div>
         </div>
@@ -225,7 +249,9 @@ export function RateChart(props: {
 
           <g transform={`translate(${LEFT} ${TOP})`}>
             <Show when={points().length > 0}>
-              <path class="stats-chart-area" d={area()} />
+              <Show when={windowFull()}>
+                <path class="stats-chart-area" d={area()} />
+              </Show>
               <path class="stats-chart-line" d={line()} />
               <For each={stepPoints()}>
                 {(point) => (
@@ -243,14 +269,8 @@ export function RateChart(props: {
             </Show>
           </g>
 
-          <Show when={points().length === 0}>
-            <text class="stats-chart-empty" x={width() / 2} y={TOP + PH / 2} text-anchor="middle">
-              {t("stats.noSamples")}
-            </text>
-          </Show>
-
           <text class="stats-chart-axis" x={LEFT} y={H - 4} text-anchor="start">
-            {props.range === "turn" ? t("stats.start") : formatClock(domain().t0, locale)}
+            {formatClock(domain().t0, locale)}
           </text>
           <text class="stats-chart-axis" x={width() - RIGHT} y={H - 4} text-anchor="end">
             {t("stats.now")}

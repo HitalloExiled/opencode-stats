@@ -94,6 +94,12 @@ export async function setObservability(
 /** Synchronous read for callers outside a component (commands, menu items). */
 export const observabilityEnabled = () => status()?.enabled ?? true;
 
+/** Whether the document is hidden; used by the background sampler. */
+export const observabilityHidden = () => {
+  ensureVisibility();
+  return hidden();
+};
+
 export function useObservability(session: MountedSession) {
   ensureVisibility();
   onMount(() => {

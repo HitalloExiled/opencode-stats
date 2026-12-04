@@ -12,8 +12,8 @@ import type { MountedSession } from "@opencode/plugin/gui";
 
 import { formatDuration, formatRate, formatTokens } from "../format";
 import { analyzeTurn, findTurns, lastAssistantTurn } from "../metrics";
-import { LiveRateTracker } from "../live-rate";
 import { useLocale, useT } from "./i18n";
+import { latestLiveSample, liveSamplesFor, trackLiveSession } from "./live-store";
 import { useObservability } from "./observability";
 import headerCss from "./header.scss?inline";
 
@@ -39,26 +39,19 @@ export function StatsStrip(props: { session: MountedSession; active: boolean }) 
   );
   const lastTurn = createMemo(() => lastAssistantTurn(findTurns(messages())));
 
-  const tracker = new LiveRateTracker();
+  const liveKey = props.session.key;
+  const liveSamples = liveSamplesFor(liveKey);
   const [now, setNow] = createSignal(Date.now());
-  let turnKey: string | undefined;
-  createEffect(() => {
-    const key = lastTurn()?.prompt?.id ?? "none";
-    if (key === turnKey) return;
-    turnKey = key;
-    tracker.reset();
-  });
+
+  // The shared ticker samples the session even while the strip is hidden;
+  // setup registers every open tab, and this keeps the routed one fresh.
+  createEffect(() => trackLiveSession(props.session));
+
+  // The strip's own 66 ms tick only rewrites `now` so duration keeps moving;
+  // the rate itself comes from the shared samples above.
   createEffect(() => {
     if (!props.active || observability.hidden() || !running()) return;
-    const timer = setInterval(() => {
-      const time = Date.now();
-      setNow(time);
-      const turn = lastTurn();
-      const last = turn?.assistants[turn.assistants.length - 1];
-      // Keep updating through prefill and tool wait so the strip shows the
-      // held rate or zero instead of a stale value.
-      if (last) tracker.update(last, time);
-    }, 66);
+    const timer = setInterval(() => setNow(Date.now()), 66);
     onCleanup(() => clearInterval(timer));
   });
 
@@ -70,7 +63,12 @@ export function StatsStrip(props: { session: MountedSession; active: boolean }) 
   const rate = createMemo(() => {
     const metrics = turn();
     if (!metrics) return undefined;
-    if (running() && tracker.lastValue !== undefined) return tracker.lastValue;
+    // Idle: the session is not generating, so the rate is zero instead of
+    // freezing on the last reading (the chart draws the same flat zero).
+    if (!running()) return 0;
+    // Same source as the chart: the latest live point of the shared sampler.
+    const latest = latestLiveSample(liveSamples())?.value;
+    if (latest !== undefined) return latest;
     return metrics.steps[metrics.steps.length - 1]?.rate ?? metrics.rate;
   });
 

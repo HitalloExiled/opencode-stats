@@ -34,22 +34,26 @@ import {
   totalTokens,
   type ToolCall,
 } from "../metrics";
-import { LiveRateTracker } from "../live-rate";
 import {
   accumulatedTokens,
   compactionCheckpoints,
   contextSamples,
-  createRingBuffer,
   niceScale,
-  samplesForTurn,
   stepSamples,
-  type RateSample,
 } from "../history";
 import { RateChart, type ChartRange } from "./chart";
 import { ContextChart } from "./context-chart";
 import { CostChart } from "./cost-chart";
 import { Gauge } from "./gauge";
 import { useLocale, useT } from "./i18n";
+import {
+  latestLiveSample,
+  liveSamplesFor,
+  liveStateFor,
+  pushLiveSample,
+  resetLiveTurn,
+  trackLiveSession,
+} from "./live-store";
 import { StatsRpc, type PromptCapture } from "./contract";
 import { useObservability } from "./observability";
 import statsCss from "./stats.scss?inline";
@@ -97,7 +101,7 @@ const SYSTEM_COLORS = [
 // The panel content remounts when its tab or the routed turn changes; these
 // two selections are viewing preferences, so they live outside the component
 // instead of snapping back to the defaults on every remount.
-const [range, setRange] = createSignal<ChartRange>("turn");
+const [range, setRange] = createSignal<ChartRange>("5m");
 const [tokenView, setTokenView] = createSignal<"processed" | "context">("context");
 
 export function StatsView(props: { session: MountedSession }) {
@@ -153,42 +157,20 @@ export function StatsView(props: { session: MountedSession }) {
   const contextMarks = createMemo(() => compactionCheckpoints(timeline(), contextSeries()));
   const contextAccumulated = createMemo(() => accumulatedTokens(contextSeries()));
 
-  let buffer = createRingBuffer(300);
-  const tracker = new LiveRateTracker();
-  const [liveSamples, setLiveSamples] = createSignal<RateSample[]>([]);
-  let finalizedStep: string | undefined;
-  let turnKey: string | undefined;
+  // Live samples live in a module store fed by the shared ticker, keyed by the
+  // session key so the state follows the session across remounts. Setup already
+  // registers every open tab; re-registering the routed session is an
+  // idempotent fallback that also refreshes its server reference.
+  const liveKey = session.key;
+  const liveState = liveStateFor(liveKey);
+  const liveSamples = liveSamplesFor(liveKey);
+  createEffect(() => trackLiveSession(props.session));
 
-  createEffect(
-    on(
-      () => turnMetrics()?.promptID ?? "none",
-      (key) => {
-        if (key === turnKey) return;
-        turnKey = key;
-        buffer = createRingBuffer(300);
-        finalizedStep = undefined;
-        tracker.reset();
-        setLiveSamples([]);
-      },
-      { defer: true },
-    ),
-  );
-
+  // The panel keeps its own 333 ms clock while generating so the turn duration
+  // and reasoning counters move; the samples come from the shared sampler.
   createEffect(() => {
     if (!enabled() || observability.hidden() || !running()) return;
-    const timer = setInterval(() => {
-      const time = Date.now();
-      setNow(time);
-      const turn = lastTurn();
-      const last = turn?.assistants[turn.assistants.length - 1];
-      // Keep sampling while the agent is active so the window keeps running
-      // through prefill and tool wait: the rate is the interval rate, the held
-      // rate (prefill) or zero (tool wait).
-      const rate = last ? tracker.update(last, time) : tracker.lastValue ?? 0;
-      if (rate === undefined) return;
-      buffer.push({ t: time, value: rate, kind: "live", stepID: last ? String(last.id) : undefined });
-      setLiveSamples(buffer.values());
-    }, 333);
+    const timer = setInterval(() => setNow(Date.now()), 333);
     onCleanup(() => clearInterval(timer));
   });
 
@@ -199,12 +181,11 @@ export function StatsView(props: { session: MountedSession }) {
     const last = turn?.assistants[turn.assistants.length - 1];
     if (!last || last.time.completed === undefined) return;
     const id = String(last.id);
-    if (finalizedStep === id) return;
-    finalizedStep = id;
+    if (liveState.finalizedStep === id) return;
+    liveState.finalizedStep = id;
     const step = stepMetrics(last);
     if (step.rate === undefined || last.time.streamed === undefined) return;
-    buffer.push({ t: last.time.streamed, value: step.rate, kind: "step", stepID: id });
-    setLiveSamples(buffer.values());
+    pushLiveSample(liveKey, { t: last.time.streamed, value: step.rate, kind: "step", stepID: id });
   });
 
   createEffect(() => {
@@ -328,21 +309,23 @@ export function StatsView(props: { session: MountedSession }) {
   const toggle = async (next: boolean) => {
     const result = await observability.setEnabled(next);
     if (!result) return;
-    buffer = createRingBuffer(300);
-    finalizedStep = undefined;
-    tracker.reset();
-    setLiveSamples([]);
+    resetLiveTurn(liveKey);
     if (next) {
       void refreshFull();
       void loadCapture();
     }
   };
 
+  // The card header's "generating" pill already says the turn is in progress;
+  // the rate itself has no approximation marker.
   const currentRate = createMemo(() => {
     const metrics = turnMetrics();
     if (!metrics) return undefined;
-    const lastLive = liveSamples().at(-1);
-    if (running() && lastLive !== undefined) return lastLive.value;
+    // Idle: the gauge drops to zero like the chart; the last step's rate is
+    // only a fallback while the first live sample of a new turn is missing.
+    if (!running()) return 0;
+    const lastLive = latestLiveSample(liveSamples());
+    if (lastLive !== undefined) return lastLive.value;
     const last = metrics.steps[metrics.steps.length - 1];
     return last?.rate ?? metrics.rate;
   });
@@ -356,10 +339,6 @@ export function StatsView(props: { session: MountedSession }) {
     if (values.length === 0) return undefined;
     return values.reduce((sum, value) => sum + value, 0) / values.length;
   });
-
-  // The card header's "generating" pill already says the turn is in progress;
-  // the rate itself has no approximation marker.
-  const turnSamples = createMemo(() => samplesForTurn(lastTurn(), liveSamples()));
 
   const reasoningTokens = createMemo(() => {
     const metrics = turnMetrics();
@@ -764,7 +743,6 @@ export function StatsView(props: { session: MountedSession }) {
           </div>
 
           <RateChart
-            turnSamples={turnSamples()}
             sessionSamples={sessionSamples()}
             liveSamples={liveSamples()}
             live={running()}

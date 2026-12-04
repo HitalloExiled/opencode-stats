@@ -191,8 +191,9 @@ classificado; documente isso se for adicionar um fallback.
     comando ou pelo menu do painel;
   - `prompt` — abre pelo comando/menu, renderiza `PromptView` quando está em
     `input.open`.
-  O `render` é keyed por `props.session.key` para zerar buffers ao trocar de
-  sessão. O setup também registra o comando **Ativar/Desativar observabilidade**
+  O `render` é keyed por `props.session.key` para remontar a view na troca de
+  sessão (o store de amostras é por chave e sobrevive à troca). O setup também
+  registra o comando **Ativar/Desativar observabilidade**
   (título reativo pelo signal); a entrada de menu correspondente foi removida —
   o toggle fica no cabeçalho da aba Estatísticas e na paleta de comandos.
 - `src/gui/prompt.tsx` renderiza cada parte com `ctx.ui.Markdown` (componente do
@@ -278,28 +279,46 @@ classificado; documente isso se for adicionar um fallback.
   prompt não chama a RPC. O sampler de ~3 Hz, o fetch de `session.context` e o
   ponto exato do passo só rodam com ela ligada e com o documento visível.
 - O ring buffer de tok/s guarda 300 amostras por turno, amostra a ~3 Hz enquanto
-  `running` (333 ms; o tick da faixa do header é 66 ms). A taxa ao vivo é a taxa
+  `running` (333 ms). O store de `src/gui/live-store.ts` é **um só por app**:
+  um ticker de 333 ms percorre o registry de sessões (chave `session.key`),
+  alimentado pelo `setup` com `ctx.sessions.list()` e re-registrado pelos
+  views. As entradas não são removidas ao trocar de rota, então um turno que
+  continua no servidor segue amostrando enquanto outra sessão está aberta — e
+  reabrir o painel mantém o gráfico. Cada tick lê `status`/`message.list` da
+  própria sessão fora de escopo reativo; sessão ociosa não é lida (o gráfico
+  desenha a linha zero). O tick de 66 ms do header só atualiza `now`
+  (duração). A taxa ao vivo é a taxa
   de intervalo (tokens do último intervalo ÷ o intervalo) via `LiveRateTracker`
   (`src/live-rate.ts`): em prefill a última taxa é mantida e a linha do gráfico
   fica plana em vez de cair; quando o agente espera um tool (`running`) a taxa
-  cai para zero. O sampler empurra uma amostra ao vivo a cada tick enquanto o
+  cai para zero. O provider entrega a entrada do tool inteira num único evento,
+  quando o corpo da resposta termina (não há deltas de input), então o tracker
+  checa a espera **antes** do intervalo e ignora o intervalo depois de
+  `time.streamed`: o input não vira um pico de milhares de tok/s no gráfico, e
+  o ponto exato do passo continua contando esses tokens quando ele completa. O
+  sampler empurra uma amostra ao vivo a cada tick enquanto o
   agente está ativo — inclusive em prefill e em espera de tool — para a janela
   nunca congelar no último valor; o ponto exato entra quando o passo completa. A
   escala do gauge só
   cresce (`niceScale`); o eixo Y do gráfico é dinâmico (`chartScale`), calculado
-  a partir do pico e da média das amostras **dentro da janela exibida** (Turno
-  ou janela deslizante 1m/5m/15m/30m), então os rótulos precisam ser reativos.
+  a partir do pico e da média das amostras **dentro da janela exibida**
+  (1m/3m/5m), então os rótulos precisam ser reativos.
   A janela deslizante combina os pontos exatos de todos os passos com as
   amostras ao vivo do turno atual (ordenado, com o passo logo após o ao vivo em
-  caso de empate), de modo que a borda direita avança enquanto o agente está
-  ativo. O gráfico da janela mantém um clock próprio de ~30 Hz (33 ms; o `now`
-  do painel só ticka com `running`), então a janela deslisa mesmo com a sessão
-  ociosa. O domínio se adapta às amostras presentes na janela (`windowDomain`),
-  como no turno, para que períodos de ociosidade não deixem espaço vazio no
-  eixo X; o rótulo do eixo X esquerdo mostra o horário local do início da
-  janela (`formatClock`). A faixa do cabeçalho (`header.tsx`) também mantém a
-  taxa a cada tick (mantida em prefill, zero em espera de tool) em vez de
-  congelar no último valor.
+  caso de empate). O domínio é a janela fixa `[now - minutos, now]`: períodos
+  de ociosidade e pré-atividade aparecem como uma linha zero plana (o grid já
+  desenha a linha de y=0) e o eixo Y e a média saem apenas das amostras
+  visíveis. O preenchimento da área só aparece quando os dados visíveis
+  alcançam as duas bordas da janela (`isWindowFull`, com tolerância de 2 s
+  para o tick do sampler) e há pelo menos 3 pontos. O gráfico mantém um clock
+  próprio de 33 ms que só roda enquanto houver um ponto visível com valor
+  positivo (`hasPoint`): assim que o último ponto > 0 sai da janela a
+  renderização para; quando novos dados chegam após uma pausa, um efeito
+  resincroniza o `now` ao tempo do último sample para a janela não ficar
+  atrasada. O rótulo do eixo X esquerdo mostra o horário local do início da
+  janela (`formatClock`). Sessão ociosa: o header e o gauge mostram `0` e o
+  gráfico desenha uma linha zero plana (queda no último sample visível + reta
+  até a borda direita), com o mesmo valor lido do store compartilhado.
 - O gráfico de crescimento do contexto (`src/gui/context-chart.tsx`) usa um
   ponto por request da timeline (`input + cache.read + cache.write`) e desenha
   uma linha vertical em cada compactação `completed` — checkpoint visual, sem

@@ -12,23 +12,20 @@ import {
   compactionCheckpoints,
   contextSamples,
   createRingBuffer,
+  isWindowFull,
   lastValue,
   maxValue,
   niceScale,
   promptTokens,
-  sampleDomain,
-  samplesForTurn,
   stepSamples,
   tokenScale,
   checkpointIndex,
   requestWindow,
   requestWindowCheckpoints,
-  windowDomain,
   type CompactionCheckpoint,
   type ContextSample,
   type RateSample,
 } from "../src/history";
-import type { Turn } from "../src/metrics";
 
 const sample = (t: number, value: number, kind: RateSample["kind"] = "live"): RateSample => ({
   t,
@@ -123,63 +120,30 @@ describe("chartScale", () => {
   });
 });
 
-describe("sampleDomain", () => {
-  test("spans the samples and anchors the end at the newest one", () => {
-    const samples = [sample(1_000, 10), sample(2_000, 20), sample(3_000, 15)];
-    expect(sampleDomain(samples, 9_000)).toEqual({ t0: 1_000, t1: 3_000 });
+describe("isWindowFull", () => {
+  test("is false with fewer than three samples", () => {
+    const samples = [sample(0, 10), sample(30 * 60_000, 20)];
+    expect(isWindowFull(samples, 0, 30 * 60_000)).toBe(false);
   });
 
-  test("gives a single point a visible span", () => {
-    expect(sampleDomain([sample(1_000, 10)], 9_000)).toEqual({ t0: 1_000, t1: 2_000 });
-  });
-
-  test("falls back to a 60-second empty window", () => {
-    expect(sampleDomain([], 60_000)).toEqual({ t0: 0, t1: 60_000 });
-  });
-});
-
-describe("windowDomain", () => {
-  test("spans the samples inside the given minutes", () => {
-    const samples = [sample(0, 10), sample(15 * 60_000, 20)];
-    expect(windowDomain(samples, 15 * 60_000, 15)).toEqual({ t0: 0, t1: 15 * 60_000 });
-  });
-
-  test("adapts to the samples when they don't fill the whole window", () => {
-    // The session was idle for most of the last 30 minutes: only the last 15
-    // minutes have data, so the domain spans the data instead of leaving empty
-    // space.
-    const samples = [sample(15 * 60_000, 10), sample(30 * 60_000, 20)];
-    expect(windowDomain(samples, 30 * 60_000, 30)).toEqual({
-      t0: 15 * 60_000,
-      t1: 30 * 60_000,
-    });
-  });
-
-  test("falls back to the full series when the window has no samples", () => {
-    const samples = [sample(1_000, 10), sample(3_000, 20)];
-    expect(windowDomain(samples, 10_000_000, 15)).toEqual({ t0: 1_000, t1: 3_000 });
-  });
-
-  test("gives a single sample inside the window a visible span", () => {
-    const samples = [sample(15 * 60_000, 10)];
-    expect(windowDomain(samples, 30 * 60_000, 15)).toEqual({
-      t0: 15 * 60_000,
-      t1: 15 * 60_000 + 1_000,
-    });
-  });
-
-  test("slides as now moves past the oldest samples", () => {
+  test("is true when the visible data reaches both edges", () => {
     const samples = [sample(0, 10), sample(15 * 60_000, 20), sample(30 * 60_000, 30)];
-    // The first sample is still inside the 15-minute window.
-    expect(windowDomain(samples, 30 * 60_000, 15)).toEqual({
-      t0: 15 * 60_000,
-      t1: 30 * 60_000,
-    });
-    // It has slid out: the domain starts at the next sample.
-    expect(windowDomain(samples, 30 * 60_000 + 1, 15)).toEqual({
-      t0: 30 * 60_000,
-      t1: 30 * 60_000 + 1_000,
-    });
+    expect(isWindowFull(samples, 0, 30 * 60_000)).toBe(true);
+  });
+
+  test("is false when the data does not reach the left edge", () => {
+    const samples = [sample(30_000, 10), sample(15 * 60_000, 20), sample(30 * 60_000, 30)];
+    expect(isWindowFull(samples, 0, 30 * 60_000)).toBe(false);
+  });
+
+  test("is false when the data does not reach the right edge", () => {
+    const samples = [sample(0, 10), sample(15 * 60_000, 20), sample(29 * 60_000, 30)];
+    expect(isWindowFull(samples, 0, 30 * 60_000)).toBe(false);
+  });
+
+  test("allows a small edge tolerance for the sampler tick", () => {
+    const samples = [sample(0, 10), sample(15 * 60_000, 20), sample(30 * 60_000 - 1_500, 30)];
+    expect(isWindowFull(samples, 0, 30 * 60_000)).toBe(true);
   });
 });
 
@@ -198,21 +162,6 @@ describe("stepSamples", () => {
     expect(samples[1]!.t).toBe(5000);
     expect(samples[1]!.value).toBe(20);
     expect(samples.every((item) => item.kind === "step")).toBe(true);
-  });
-});
-
-describe("samplesForTurn", () => {
-  test("merges live samples and exact points in time order", () => {
-    const turn: Turn = {
-      prompt: undefined,
-      messages: [],
-      assistants: [assistant({ id: "a1", created: 1000, streamed: 2000, output: 20 })],
-      closed: true,
-    };
-
-    const samples = samplesForTurn(turn, [sample(1500, 12), sample(1800, 14)]);
-    expect(samples.map((item) => item.t)).toEqual([1500, 1800, 2000]);
-    expect(samples[2]!.kind).toBe("step");
   });
 });
 
