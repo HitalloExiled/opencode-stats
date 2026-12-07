@@ -24,8 +24,12 @@ import { observabilityEnabled, observabilityHidden } from "./observability";
 /** How often the shared sampler pushes a live point. */
 const SAMPLE_MS = 333;
 
-/** Ring buffer size: ~100 s at 333 ms; older points come from the transcript. */
-const SAMPLE_CAPACITY = 300;
+/**
+ * Ring buffer size: ~5.5 min at 333 ms. The buffer spans turns on purpose: the
+ * 1m/3m/5m windows keep showing the previous turn's curve while a new turn
+ * runs, so it has to hold the widest window (5 min) of continuous activity.
+ */
+const SAMPLE_CAPACITY = 1024;
 
 export type LiveState = {
   buffer: RingBuffer;
@@ -124,24 +128,25 @@ export function trackLiveSession(session: SessionRef): void {
 
 /**
  * Advances one entry by a tick and returns the sample to publish. Pure enough
- * to test: it only touches the passed state. A new turn clears the series;
- * when idle nothing is pushed (the chart draws its own flat zero); during
- * prefill, tool wait and the gap between steps the tracker reports zero.
+ * to test: it only touches the passed state. A new turn resets the tracker but
+ * keeps the buffer: the 1m/3m/5m windows still show the previous turn's curve
+ * while the new turn runs (the buffer spans turns on purpose). When idle
+ * nothing is pushed (the chart draws its own flat zero); during prefill, tool
+ * wait and the gap between steps the tracker reports zero.
  */
 export function sampleLiveState(
   state: LiveState,
   input: { running: boolean; turn: Turn | undefined; now: number },
-): { sample: RateSample | undefined; cleared: boolean } {
+): { sample: RateSample | undefined; turnChanged: boolean } {
   const turnKey = input.turn?.prompt?.id ?? "none";
-  let cleared = false;
+  let turnChanged = false;
   if (turnKey !== state.turnKey) {
     state.turnKey = turnKey;
     state.finalizedStep = undefined;
-    state.buffer.clear();
     state.tracker.reset();
-    cleared = true;
+    turnChanged = true;
   }
-  if (!input.running) return { sample: undefined, cleared };
+  if (!input.running) return { sample: undefined, turnChanged };
 
   const last = input.turn?.assistants[input.turn.assistants.length - 1];
   // No assistant step yet: nothing is streaming, so the sample is zero.
@@ -154,7 +159,7 @@ export function sampleLiveState(
     stepID: last ? String(last.id) : undefined,
   };
   state.buffer.push(sample);
-  return { sample, cleared };
+  return { sample, turnChanged };
 }
 
 function sampleEntry(entry: Entry, now: number): void {
@@ -167,7 +172,7 @@ function sampleEntry(entry: Entry, now: number): void {
   const messages = server.data.session.message.list(id);
   const turn = lastAssistantTurn(findTurns(messages));
   const result = sampleLiveState(entry.state, { running: true, turn, now });
-  if (result.cleared || result.sample) entry.samples[1](entry.state.buffer.values());
+  if (result.turnChanged || result.sample) entry.samples[1](entry.state.buffer.values());
 }
 
 function tick(): void {

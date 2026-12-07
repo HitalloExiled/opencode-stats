@@ -3,8 +3,9 @@
  *
  * The ticker itself just glues synced session data to `sampleLiveState`; these
  * tests pin the decisions that matter when a session keeps running in the
- * background: a new turn starts a clean series, idle pushes nothing and
- * prefill reports zero instead of holding the last rate.
+ * background: a new turn resets the tracker but keeps the series (the 1m/3m/5m
+ * windows still show the previous turn), idle pushes nothing and prefill
+ * reports zero instead of holding the last rate.
  */
 
 import { describe, expect, test } from "bun:test";
@@ -66,11 +67,11 @@ describe("sampleLiveState", () => {
     const result = sampleLiveState(state, { running: false, turn, now: 2000 });
 
     expect(result.sample).toBeUndefined();
-    expect(result.cleared).toBe(false);
+    expect(result.turnChanged).toBe(false);
     expect(state.buffer.values()).toHaveLength(1);
   });
 
-  test("a new turn clears the previous series", () => {
+  test("a new turn keeps the previous series for the sliding windows", () => {
     const state = makeState();
     state.turnKey = "p0";
     state.buffer.push({ t: 1000, value: 12, kind: "live" });
@@ -81,12 +82,20 @@ describe("sampleLiveState", () => {
       now: 2000,
     });
 
-    expect(result.cleared).toBe(true);
-    // The old point is gone; the new turn starts with a zero sample.
+    expect(result.turnChanged).toBe(true);
+    // The old point stays: the 1m/3m/5m windows still show the previous turn
+    // while the new one runs; the new turn only adds its own zero sample.
     expect(state.buffer.values()).toEqual([
+      { t: 1000, value: 12, kind: "live" },
       expect.objectContaining({ t: 2000, value: 0, kind: "live" }),
     ]);
     expect(state.turnKey).toBe("p1");
+
+    // The tracker restarted with the turn: the first update of the new turn
+    // only sets the baseline, it does not rate the previous turn's tokens.
+    const streaming = turnFor("p1", assistant({ id: "a2", content: text(44) }));
+    const second = sampleLiveState(state, { running: true, turn: streaming, now: 3000 });
+    expect(second.sample?.value).toBe(0);
   });
 
   test("reports zero in prefill instead of holding the last rate", () => {

@@ -116,6 +116,38 @@ export function isWindowFull(
 }
 
 /**
+ * A gap longer than this between two consecutive samples is idle time: the
+ * sampler ticks every 333 ms, so two ticks without a sample mean the session
+ * was idle (or unread) — typically the pause between two turns.
+ */
+export const IDLE_GAP_MS = 2_000;
+
+/**
+ * Fills the idle gaps of a time-sorted series with a flat zero baseline: after
+ * a gap > `gapMs` the line drops to zero at the previous sample's time and
+ * stays there until the next one, instead of ramping diagonally between two
+ * distant points. The buffer spans turns, so the gap between the last sample
+ * of one turn and the first of the next is exactly this case. Zeros are
+ * excluded from the average and the max by their `value > 0` filters.
+ */
+export function fillIdleGaps(samples: readonly RateSample[], gapMs = IDLE_GAP_MS): RateSample[] {
+  if (samples.length < 2) return [...samples];
+  const filled: RateSample[] = [];
+  for (let index = 0; index < samples.length; index++) {
+    const current = samples[index]!;
+    if (index > 0) {
+      const prev = samples[index - 1]!;
+      if (current.t - prev.t > gapMs) {
+        filled.push({ t: prev.t, value: 0, kind: "live" });
+        filled.push({ t: current.t, value: 0, kind: "live" });
+      }
+    }
+    filled.push(current);
+  }
+  return filled;
+}
+
+/**
  * Chooses a stable, round maximum for the gauge. The scale only grows during a
  * session, so the arc does not jump every second.
  */
