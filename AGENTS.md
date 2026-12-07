@@ -351,6 +351,23 @@ classificado; documente isso se for adicionar um fallback.
   ações explícitas do usuário (`ctx.system.copy` / `ctx.system.save`).
 - Não leia `opencode.db` nem crie um banco novo.
 
+## Quando vale a pena o desktop (+ devtools)
+
+O desktop com devtools é ferramenta de **aceitação e de comportamento
+temporal**, não de verificação de lógica (procedimento completo e regra no repo
+pai: `README.md` § "Subir o OpenCode desktop para validar UI" e `AGENTS.md` §
+"Validating plugin UI in the OpenCode desktop"). Vale a pena quando a mudança
+é temporal/ao vivo (streaming, gauge caindo a zero no idle, histórico do
+gráfico atravessando turnos) ou toca a integração plugin ↔ shell (registro de
+Panel/Command/MenuItem, command palette, side region, slots); para a lógica de
+amostragem e cálculo (`history.ts` e testes), `bun test` + typecheck provam
+mais rápido e mais barato. Regra de bolso: fix puro pequeno → desktop
+opcional; mudou registro, GUI ou temporização visível → desktop obrigatório,
+com screenshot como evidência. Lembrete: o painel abre pela command palette
+(`Ctrl+K` → "Open Statistics") ou pelo "+" da side region — não pelo menu
+"More options" da sessão — e teclas sintéticas via CDP não disparam o keymap
+do app.
+
 ## Git
 
 Este repositório é um **submodule** em `opencode-tools/plugins/stats`. Nunca
