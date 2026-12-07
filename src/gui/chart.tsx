@@ -2,16 +2,18 @@
  * Line + area chart for the tok/s history.
  *
  * The chart draws a fixed window of the last 1, 3 or 5 minutes, mixing the
- * exact point of every completed step with the live samples of the current turn,
- * so the window keeps running while the agent is active (prefill and tool wait
- * included). Idle periods and pre-activity show a flat zero baseline: the
- * rate only rises while the agent is producing. The y axis and the average are
- * derived from the samples actually shown. The area fill only renders once the
- * visible data reaches both edges of the window and there are enough points for
- * a real area; otherwise it would read as an empty blob. The 33 ms clock stops
- * once the last point > 0 leaves the window, so an idle session costs no
- * re-renders; when data arrives after a pause the window jumps to the newest
- * sample. The chart is plain SVG so the GUI bundle carries no chart dependency.
+ * exact point of every completed step with the live samples of the recent turns
+ * (the store spans turns, so the previous turn's curve stays visible while a
+ * new one runs), so the window keeps running while the agent is active (prefill
+ * and tool wait included). Idle periods — including the gap between turns —
+ * show a flat zero baseline: the rate only rises while the agent is producing.
+ * The y axis and the average are derived from the samples actually shown. The
+ * area fill only renders once the visible data reaches both edges of the window
+ * and there are enough points for a real area; otherwise it would read as an
+ * empty blob. The 33 ms clock stops once the last point > 0 leaves the window,
+ * so an idle session costs no re-renders; when data arrives after a pause the
+ * window jumps to the newest sample. The chart is plain SVG so the GUI bundle
+ * carries no chart dependency.
  */
 
 import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
@@ -21,6 +23,7 @@ import {
   areaPath,
   averageValue,
   chartScale,
+  fillIdleGaps,
   isWindowFull,
   linePath,
   maxValue,
@@ -82,11 +85,15 @@ export function RateChart(props: {
   });
 
   // The sliding windows mix the exact step points of the whole session with the
-  // live samples of the current turn (sorted, step after live on ties) so the
-  // right edge keeps running while the agent is active.
+  // live samples of the recent turns (the store spans turns, so the previous
+  // curve stays visible while a new one runs; sorted, step after live on ties),
+  // then fill the idle gaps between turns with a flat zero baseline instead of
+  // a diagonal ramp between two distant points.
   const samples = createMemo(() =>
-    [...props.sessionSamples, ...props.liveSamples].sort(
-      (a, b) => a.t - b.t || (a.kind === "step" ? 1 : -1),
+    fillIdleGaps(
+      [...props.sessionSamples, ...props.liveSamples].sort(
+        (a, b) => a.t - b.t || (a.kind === "step" ? 1 : -1),
+      ),
     ),
   );
 

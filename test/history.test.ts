@@ -12,6 +12,7 @@ import {
   compactionCheckpoints,
   contextSamples,
   createRingBuffer,
+  fillIdleGaps,
   isWindowFull,
   lastValue,
   maxValue,
@@ -144,6 +145,57 @@ describe("isWindowFull", () => {
   test("allows a small edge tolerance for the sampler tick", () => {
     const samples = [sample(0, 10), sample(15 * 60_000, 20), sample(30 * 60_000 - 1_500, 30)];
     expect(isWindowFull(samples, 0, 30 * 60_000)).toBe(true);
+  });
+});
+
+describe("fillIdleGaps", () => {
+  test("copies the series when there is nothing to fill", () => {
+    expect(fillIdleGaps([])).toEqual([]);
+    const single = [sample(1, 10)];
+    expect(fillIdleGaps(single)).toEqual(single);
+    const tight = [sample(1, 10), sample(2, 20), sample(3, 30)];
+    expect(fillIdleGaps(tight)).toEqual(tight);
+  });
+
+  test("leaves gaps within the threshold alone", () => {
+    const samples = [sample(1_000, 10), sample(3_000, 0), sample(5_000, 20)];
+    expect(fillIdleGaps(samples)).toEqual(samples);
+  });
+
+  test("drops to zero across an idle gap between turns", () => {
+    const filled = fillIdleGaps([
+      { t: 1_000, value: 80, kind: "step", stepID: "s1" },
+      { t: 60_000, value: 0, kind: "live" },
+    ]);
+    // The line falls to zero at the previous sample's time and stays flat
+    // until the next one, instead of ramping diagonally across the gap.
+    expect(filled).toEqual([
+      { t: 1_000, value: 80, kind: "step", stepID: "s1" },
+      { t: 1_000, value: 0, kind: "live" },
+      { t: 60_000, value: 0, kind: "live" },
+      { t: 60_000, value: 0, kind: "live" },
+    ]);
+  });
+
+  test("fills every long gap and keeps the series sorted", () => {
+    const filled = fillIdleGaps([
+      sample(0, 10),
+      sample(1_000, 20),
+      sample(90_000, 30),
+      sample(200_000, 40),
+    ]);
+    expect(filled.map((item) => item.t)).toEqual([
+      0, 1_000, 1_000, 90_000, 90_000, 90_000, 200_000, 200_000,
+    ]);
+    expect(filled[2]).toEqual({ t: 1_000, value: 0, kind: "live" });
+    expect(filled[3]).toEqual({ t: 90_000, value: 0, kind: "live" });
+    expect(filled[5]).toEqual({ t: 90_000, value: 0, kind: "live" });
+  });
+
+  test("the filler zeros do not move the average or the max", () => {
+    const filled = fillIdleGaps([sample(0, 40), sample(60_000, 80)]);
+    expect(averageValue(filled)).toBe(60);
+    expect(maxValue(filled)).toBe(80);
   });
 });
 

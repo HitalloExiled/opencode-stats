@@ -278,8 +278,12 @@ classificado; documente isso se for adicionar um fallback.
   desativado com o botão de reativar, a faixa do cabeçalho some e a aba do
   prompt não chama a RPC. O sampler de ~3 Hz, o fetch de `session.context` e o
   ponto exato do passo só rodam com ela ligada e com o documento visível.
-- O ring buffer de tok/s guarda 300 amostras por turno, amostra a ~3 Hz enquanto
-  `running` (333 ms). O store de `src/gui/live-store.ts` é **um só por app**:
+- O ring buffer de tok/s guarda 1024 amostras (~5,5 min a 333 ms) e **atravessa
+  turnos**: um turno novo reseta o tracker e o `finalizedStep`, mas mantém o
+  buffer, então as janelas 1m/3m/5m continuam mostrando a curva do turno
+  anterior enquanto o novo roda (a capacidade cobre a janela mais larga). O
+  sampler é a ~3 Hz enquanto `running` (333 ms). O store de
+  `src/gui/live-store.ts` é **um só por app**:
   um ticker de 333 ms percorre o registry de sessões (chave `session.key`),
   alimentado pelo `setup` com `ctx.sessions.list()` e re-registrado pelos
   views. As entradas não são removidas ao trocar de rota, então um turno que
@@ -305,8 +309,12 @@ classificado; documente isso se for adicionar um fallback.
   a partir do pico e da média das amostras **dentro da janela exibida**
   (1m/3m/5m), então os rótulos precisam ser reativos.
   A janela deslizante combina os pontos exatos de todos os passos com as
-  amostras ao vivo do turno atual (ordenado, com o passo logo após o ao vivo em
-  caso de empate). O domínio é a janela fixa `[now - minutos, now]`: períodos
+  amostras ao vivo dos turnos recentes (ordenado, com o passo logo após o ao
+  vivo em caso de empate) e preenche os gaps de ociosidade entre turnos
+  (`fillIdleGaps`, `IDLE_GAP_MS` = 2 s em `src/history.ts`): depois de um gap
+  longo a linha cai a zero no tempo da amostra anterior e fica plana até a
+  seguinte, em vez de uma rampa diagonal entre dois pontos distantes. O domínio
+  é a janela fixa `[now - minutos, now]`: períodos
   de ociosidade e pré-atividade aparecem como uma linha zero plana (o grid já
   desenha a linha de y=0) e o eixo Y e a média saem apenas das amostras
   visíveis. O preenchimento da área só aparece quando os dados visíveis
