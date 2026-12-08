@@ -20,7 +20,7 @@ import {
 import type { MountedSession } from "@opencode/plugin/gui";
 import { usePanel, usePlugin } from "@opencode/plugin/gui";
 import type { SessionMessageInfo } from "@opencode/client";
-import { SHARED_CSS, ScrollNav, createScrollNav } from "opencode-shared/gui";
+import { SHARED_CSS, ScrollNav, createScrollNav, ServerChip, useServerIdentity } from "opencode-shared/gui";
 
 import { formatDuration, formatPercent, formatRate, formatTokens } from "../format";
 import {
@@ -55,7 +55,7 @@ import {
   trackLiveSession,
 } from "./live-store";
 import { StatsRpc, type PromptCapture } from "./contract";
-import { useObservability } from "./observability";
+import { useObservability, observabilityServerBlock } from "./observability";
 import statsCss from "./stats.scss?inline";
 
 const CSS = statsCss;
@@ -113,6 +113,9 @@ export function StatsView(props: { session: MountedSession }) {
   const data = session.server.data;
   const observability = useObservability(session);
   const enabled = observability.enabled;
+  // Which server this panel is mounted on: the session's server plus the
+  // server-process block the observability status reports.
+  const serverIdentity = useServerIdentity(() => session.server, () => observabilityServerBlock());
   const nav = createScrollNav({
     hasMore: () => false,
     loadingMore: () => false,
@@ -612,6 +615,7 @@ export function StatsView(props: { session: MountedSession }) {
           <Icon path={INFO} size={11} />
           {t("stats.activeContext")}
         </span>
+        <ServerChip identity={serverIdentity()} class="stats-server-chip" />
         <ctx.ui.Button
           size="small"
           variant={enabled() ? "danger" : "contrast"}

@@ -69,6 +69,15 @@ export type PromptResult =
   | { status: "capture"; capture: PromptCapture };
 
 /** Process-wide state of the capture pipeline, served to the panel. */
+/** Server-process identity the panel shows: which server this plugin runs on. */
+export type ServerBlock = {
+  pid: number;
+  hostname?: string | undefined;
+  appVersion: string;
+  /** Stats keeps no SQLite DB; the storage path is omitted. */
+  dbPath?: string | undefined;
+};
+
 export type ObservabilityStatus = {
   enabled: boolean;
   /** When the current state was applied. */
@@ -85,6 +94,8 @@ export type ObservabilityStatus = {
   maxLagMs: number;
   lastProcessMs: number;
   maxProcessMs: number;
+  /** Which server process answered; absent on older servers. */
+  server?: ServerBlock | undefined;
 };
 
 /** One reading of the key's total spend. */
@@ -204,6 +215,13 @@ export const promptResultSchema = Schema.Union([
   promptCaptureResultSchema,
 ]);
 
+export const serverBlockSchema = Schema.Struct({
+  pid: Schema.Number,
+  hostname: optString,
+  appVersion: Schema.String,
+  dbPath: optString,
+});
+
 export const observabilityStatusSchema = Schema.Struct({
   enabled: Schema.Boolean,
   since: Schema.Number,
@@ -216,6 +234,7 @@ export const observabilityStatusSchema = Schema.Struct({
   maxLagMs: Schema.Number,
   lastProcessMs: Schema.Number,
   maxProcessMs: Schema.Number,
+  server: Schema.optional(serverBlockSchema),
 });
 
 export const gatewayPointSchema = Schema.Struct({

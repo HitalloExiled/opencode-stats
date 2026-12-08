@@ -94,6 +94,9 @@ export async function setObservability(
 /** Synchronous read for callers outside a component (commands, menu items). */
 export const observabilityEnabled = () => status()?.enabled ?? true;
 
+/** The server-process block from the last status, for the identity chip. */
+export const observabilityServerBlock = () => status()?.server;
+
 /** Whether the document is hidden; used by the background sampler. */
 export const observabilityHidden = () => {
   ensureVisibility();
