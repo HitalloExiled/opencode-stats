@@ -9,6 +9,7 @@
  */
 
 import type { RpcHandlers } from "@opencode/plugin/promise/rpc";
+import { hostname } from "node:os";
 
 import {
   StatsRpc,
@@ -18,7 +19,7 @@ import {
 } from "./gui/contract.js";
 import type { StatsRuntime } from "./runtime.js";
 
-function status(runtime: StatsRuntime): ObservabilityStatus {
+function status(runtime: StatsRuntime, appVersion: string): ObservabilityStatus {
   const scheduler = runtime.scheduler.stats();
   return {
     enabled: runtime.observability.enabled,
@@ -32,10 +33,15 @@ function status(runtime: StatsRuntime): ObservabilityStatus {
     maxLagMs: scheduler.maxLagMs,
     lastProcessMs: scheduler.lastProcessMs,
     maxProcessMs: scheduler.maxProcessMs,
+    server: {
+      pid: process.pid,
+      hostname: hostname(),
+      appVersion,
+    },
   };
 }
 
-export function createRpcHandlers(runtime: StatsRuntime): RpcHandlers<typeof StatsRpc> {
+export function createRpcHandlers(runtime: StatsRuntime, appVersion: string): RpcHandlers<typeof StatsRpc> {
   return {
     systemPrompt: async (input): Promise<PromptResult> => {
       const sessionID = String(input.sessionID);
@@ -55,10 +61,10 @@ export function createRpcHandlers(runtime: StatsRuntime): RpcHandlers<typeof Sta
       }
       return { status: "capture", capture };
     },
-    observability: async () => status(runtime),
+    observability: async () => status(runtime, appVersion),
     setObservability: async (input) => {
       await runtime.observability.setEnabled(Boolean(input.enabled));
-      return status(runtime);
+      return status(runtime, appVersion);
     },
     gateway: async (input): Promise<GatewayView> => {
       // A hot reload can pair this handler with a runtime built by an earlier

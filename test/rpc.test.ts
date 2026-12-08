@@ -55,7 +55,7 @@ function setup(initial?: boolean) {
     },
     bindStorage: async () => undefined,
   } as StatsRuntime;
-  const handlers = createRpcHandlers(runtime) as unknown as {
+  const handlers = createRpcHandlers(runtime, "2.4.5-test") as unknown as {
     [K in keyof ReturnType<typeof createRpcHandlers>]: Unary<
       ReturnType<typeof createRpcHandlers>[K]
     >;
@@ -74,6 +74,10 @@ describe("stats RPC handlers", () => {
     expect(status.sessions).toBe(0);
     expect(status.bytes).toBe(0);
     expect(status.pending).toBe(0);
+    // The server-process identity block lets the panel show which server it is.
+    expect(status.server?.pid).toBe(process.pid);
+    expect(status.server?.appVersion).toBe("2.4.5-test");
+    expect(typeof status.server?.hostname).toBe("string");
   });
 
   test("setObservability persists and clears the captures", async () => {
@@ -134,7 +138,7 @@ describe("stats RPC handlers", () => {
     // handler can meet a capture built before `providers`/`series` existed.
     type Gateway = (input: { providerID?: string }) => Promise<GatewayView>;
     const previous = (value: unknown) =>
-      (createRpcHandlers(value as StatsRuntime) as unknown as { gateway: Gateway }).gateway;
+      (createRpcHandlers(value as StatsRuntime, "2.4.5-test") as unknown as { gateway: Gateway }).gateway;
 
     // Generation without `providers`: the card's empty state, not an RPC error.
     expect(await previous({ capture: {} })({})).toEqual({ providers: [] });

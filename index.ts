@@ -153,7 +153,7 @@ export default Plugin.define({
           console.error(`[stats] could not read gateway headers: ${errorText(error)}`);
         }
       }),
-      ctx.rpc.register(StatsRpc, createRpcHandlers(runtime)),
+      ctx.rpc.register(StatsRpc, createRpcHandlers(runtime, ctx.app.version)),
     ]);
 
     return async () => {
