@@ -30,6 +30,7 @@ import {
   lastAssistantTurn,
   mergeMessages,
   mergeTimeline,
+  reuseToolCalls,
   stepMetrics,
   totalTokens,
   type ToolCall,
@@ -352,8 +353,12 @@ export function StatsView(props: { session: MountedSession }) {
     return (reasoningTokens() / metrics.outputTokens) * 100;
   });
 
+  // The sampler rebuilds every call on each tick; reuseToolCalls keeps the
+  // object of the untouched ones so the rows below do not re-render.
+  let lastToolCalls: ToolCall[] = [];
   const turnTools = createMemo(() => {
-    const calls = turnMetrics()?.toolCalls ?? [];
+    const calls = reuseToolCalls(lastToolCalls, turnMetrics()?.toolCalls ?? []);
+    lastToolCalls = calls;
     return {
       calls,
       ok: calls.filter((call) => call.status === "ok").length,
@@ -364,16 +369,23 @@ export function StatsView(props: { session: MountedSession }) {
   });
 
   // Follow new tool calls only while the list is already at the bottom; if the
-  // user scrolled up to read an earlier call, leave their position alone.
+  // user scrolled up to read an earlier call, leave their position alone. A
+  // pointer resting on the list pauses the follow: a new call would otherwise
+  // slide the hovered row out from under the pointer and drop its tooltip.
   let toolList: HTMLDivElement | undefined;
   let stickToBottom = true;
+  let pointerInside = false;
+  const followBottom = () => {
+    const element = toolList;
+    if (!element || !stickToBottom) return;
+    element.scrollTop = element.scrollHeight;
+  };
   createEffect(
     on(
       () => `${turnMetrics()?.promptID ?? ""}:${turnTools().calls.length}`,
       () => {
-        const element = toolList;
-        if (!element || !stickToBottom) return;
-        element.scrollTop = element.scrollHeight;
+        if (pointerInside) return;
+        followBottom();
       },
     ),
   );
@@ -788,35 +800,53 @@ export function StatsView(props: { session: MountedSession }) {
               stickToBottom =
                 element.scrollHeight - element.scrollTop - element.clientHeight <= 4;
             }}
+            onPointerEnter={() => {
+              pointerInside = true;
+            }}
+            onPointerLeave={() => {
+              pointerInside = false;
+              followBottom();
+            }}
           >
             <Show
               when={turnTools().calls.length > 0}
               fallback={<div class="stats-tool-empty">{t("stats.noToolCalls")}</div>}
             >
               <For each={turnTools().calls}>
-                {(call) => (
-                  <div class="stats-tool-row">
-                    <span class={`stats-status is-${call.status}`} />
-                    <span class="stats-tool-name">{call.name}</span>
-                    <Show when={call.detail}>
-                      <span class="stats-tool-detail">{call.detail}</span>
-                    </Show>
-                    <span class="stats-spacer" />
-                    <span
-                      class="stats-tool-duration"
-                      classList={{
-                        "is-error": call.status === "error",
-                        "is-live": call.status === "running",
-                      }}
+                {(call) => {
+                  const row = (
+                    <div class="stats-tool-row">
+                      <span class={`stats-status is-${call.status}`} />
+                      <span class="stats-tool-name">{call.name}</span>
+                      <Show when={call.detail}>
+                        <span class="stats-tool-detail">{call.detail}</span>
+                      </Show>
+                      <span class="stats-spacer" />
+                      <span
+                        class="stats-tool-duration"
+                        classList={{
+                          "is-error": call.status === "error",
+                          "is-live": call.status === "running",
+                        }}
+                      >
+                        {call.durationMs !== undefined
+                          ? formatDuration(call.durationMs)
+                          : call.startedAt !== undefined
+                            ? formatDuration(toolDuration(call))
+                            : t("tool.running")}
+                      </span>
+                    </div>
+                  );
+                  return call.full !== undefined ? (
+                    <ctx.ui.Tooltip
+                      value={<div class="stats-tool-full">{call.full}</div>}
                     >
-                      {call.durationMs !== undefined
-                        ? formatDuration(call.durationMs)
-                        : call.startedAt !== undefined
-                          ? formatDuration(toolDuration(call))
-                          : t("tool.running")}
-                    </span>
-                  </div>
-                )}
+                      {row}
+                    </ctx.ui.Tooltip>
+                  ) : (
+                    row
+                  );
+                }}
               </For>
             </Show>
           </div>

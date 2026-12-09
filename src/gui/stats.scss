@@ -326,6 +326,10 @@
   border-radius: 6px;
   font-size: 10.5px;
   color: var(--v2-text-text-muted, #9b9b9b);
+  // The tooltip trigger is a flex row of its own: without a width the row would
+  // shrink to its content and the spacer would lose the free space.
+  width: 100%;
+  box-sizing: border-box;
 
   &:hover {
     background: var(--v2-overlay-simple-overlay-hover, #262626);
@@ -367,6 +371,17 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   min-width: 0;
+}
+
+.stats-tool-full {
+  max-width: 560px;
+  max-height: 240px;
+  overflow: hidden;
+  font-family: var(--font-family-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 10px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
 .stats-tool-duration {
