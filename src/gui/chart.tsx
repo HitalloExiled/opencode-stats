@@ -183,7 +183,7 @@ export function RateChart(props: {
   // to move with it. Reading `scaleMax()` once at setup froze the labels at
   // the initial 40 while the line and the average already used the new scale.
   const grid = createMemo(() =>
-    [0, 0.5, 1].map((ratio) => ({
+    [0, 1].map((ratio) => ({
       ratio,
       y: TOP + PH * (1 - ratio),
       label: formatRate(scaleMax() * ratio, locale, 0),
@@ -278,9 +278,6 @@ export function RateChart(props: {
 
           <text class="stats-chart-axis" x={LEFT} y={H - 4} text-anchor="start">
             {formatClock(domain().t0, locale)}
-          </text>
-          <text class="stats-chart-axis" x={width() - RIGHT} y={H - 4} text-anchor="end">
-            {t("stats.now")}
           </text>
 
           <Show when={averageY() !== undefined}>

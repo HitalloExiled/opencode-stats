@@ -20,7 +20,15 @@ import {
 import type { MountedSession } from "@opencode/plugin/gui";
 import { usePanel, usePlugin } from "@opencode/plugin/gui";
 import type { SessionMessageInfo } from "@opencode/client";
-import { SHARED_CSS, ScrollNav, createScrollNav } from "opencode-shared/gui";
+import {
+  SHARED_CSS,
+  ScrollNav,
+  StatusChip,
+  createScrollNav,
+  EmptyState,
+  ErrorBanner,
+  LoadingRow,
+} from "opencode-shared/gui";
 
 import { formatDuration, formatPercent, formatRate, formatTokens } from "../format";
 import {
@@ -40,13 +48,20 @@ import {
   compactionCheckpoints,
   contextSamples,
   niceScale,
+  requestWindow,
   stepSamples,
+  CONTEXT_WINDOW_DEFAULT,
+  CONTEXT_WINDOW_SIZES,
 } from "../history";
 import { RateChart, type ChartRange } from "./chart";
 import { ContextChart } from "./context-chart";
 import { CostChart } from "./cost-chart";
 import { Gauge } from "./gauge";
 import { useLocale, useT } from "./i18n";
+// Circular by design: setup.tsx renders StatsView, and the prompt line needs
+// the tab id to route to it. The import is only used inside a click handler,
+// after both modules are fully evaluated.
+import { promptTabID } from "./setup";
 import {
   latestLiveSample,
   liveSamplesFor,
@@ -84,26 +99,13 @@ const BRAIN =
 const TOOL =
   "M10.6 2.3a3.2 3.2 0 0 0-3.9 4.1l-4 4a1.4 1.4 0 0 0 2 2l4-4a3.2 3.2 0 0 0 4.1-3.9l-1.8 1.8-1.9-.2-.2-1.9 1.7-1.9Z";
 const INFO = "M8 2.3A5.7 5.7 0 1 0 8 13.7 5.7 5.7 0 0 0 8 2.3Zm0 4.4v3.1M8 5.2v.1";
-const CHART = "M2 13V9m4 4V5m4 8V2m4 11V7";
-const STOP = "M4.5 4.5h7v7h-7z";
 
-// Distinct enough at 6px; cycles if the prompt has more parts than colors.
-const SYSTEM_COLORS = [
-  "var(--stats-input)",
-  "var(--stats-output)",
-  "var(--stats-reason)",
-  "var(--stats-tools)",
-  "var(--stats-run)",
-  "var(--stats-ok)",
-  "var(--stats-cache)",
-  "var(--stats-error)",
-];
-
-// The panel content remounts when its tab or the routed turn changes; these
-// two selections are viewing preferences, so they live outside the component
-// instead of snapping back to the defaults on every remount.
+// The panel content remounts when its tab or the routed turn changes; the
+// selection is a viewing preference, so it lives outside the component instead
+// of snapping back to the default on every remount.
 const [range, setRange] = createSignal<ChartRange>("5m");
-const [tokenView, setTokenView] = createSignal<"processed" | "context">("context");
+// Same for the context chart's request-count window.
+const [contextWindow, setContextWindow] = createSignal<number>(CONTEXT_WINDOW_DEFAULT);
 
 export function StatsView(props: { session: MountedSession }) {
   const ctx = usePlugin();
@@ -157,6 +159,10 @@ export function StatsView(props: { session: MountedSession }) {
   const contextSeries = createMemo(() => contextSamples(timeline()));
   const contextMarks = createMemo(() => compactionCheckpoints(timeline(), contextSeries()));
   const contextAccumulated = createMemo(() => accumulatedTokens(contextSeries()));
+  // Head meta: the last plotted request and the window it belongs to. The
+  // selector lives here too, so the chart only receives the chosen size.
+  const contextVisible = createMemo(() => requestWindow(contextSeries(), contextWindow()));
+  const contextLast = createMemo(() => contextVisible()[contextVisible().length - 1]);
 
   // Live samples live in a module store fed by the shared ticker, keyed by the
   // session key so the state follows the session across remounts. Setup already
@@ -293,15 +299,6 @@ export function StatsView(props: { session: MountedSession }) {
       { defer: true },
     ),
   );
-  createEffect(
-    on(
-      tokenView,
-      (view) => {
-        if (view === "context" && !capture()) void loadCapture();
-      },
-      { defer: true },
-    ),
-  );
   onCleanup(() => {
     controller?.abort();
     captureController?.abort();
@@ -317,7 +314,7 @@ export function StatsView(props: { session: MountedSession }) {
     }
   };
 
-  // The card header's "generating" pill already says the turn is in progress;
+  // The Taxa card's status chip already says whether a turn is in progress;
   // the rate itself has no approximation marker.
   const currentRate = createMemo(() => {
     const metrics = turnMetrics();
@@ -368,73 +365,24 @@ export function StatsView(props: { session: MountedSession }) {
     };
   });
 
-  // Follow new tool calls only while the list is already at the bottom; if the
-  // user scrolled up to read an earlier call, leave their position alone. A
-  // pointer resting on the list pauses the follow: a new call would otherwise
-  // slide the hovered row out from under the pointer and drop its tooltip.
-  let toolList: HTMLDivElement | undefined;
-  let stickToBottom = true;
-  let pointerInside = false;
-  const followBottom = () => {
-    const element = toolList;
-    if (!element || !stickToBottom) return;
-    element.scrollTop = element.scrollHeight;
-  };
-  createEffect(
-    on(
-      () => `${turnMetrics()?.promptID ?? ""}:${turnTools().calls.length}`,
-      () => {
-        if (pointerInside) return;
-        followBottom();
-      },
-    ),
-  );
-
   const tokenParts = createMemo(() => {
-    // Context describes the active window; Processed covers the whole
-    // timeline, including what a compaction summarized.
-    const metrics = tokenView() === "context" ? activeMetrics() : sessionMetrics();
-
-    if (tokenView() === "context") {
-      const request = metrics.lastRequest;
-      if (!request) return { entries: [], total: 0, hasRequest: false };
-      const tokens = request.tokens;
-      // The context window of the last request is its prompt: uncached input
-      // plus the cached prefix. Output/reasoning are generated, not part of it.
-      const toolTokens = Math.min(request.toolTokens, tokens.input);
-      const entries = [
-        {
-          key: "input",
-          value: Math.max(0, tokens.input - toolTokens),
-          color: "var(--stats-input)",
-          share: 0,
-        },
-        { key: "toolResults", value: toolTokens, color: "var(--stats-tools)", share: 0 },
-        {
-          key: "cache",
-          value: tokens.cache.read + tokens.cache.write,
-          color: "var(--stats-cache)",
-          share: 0,
-        },
-      ];
-      const total = entries.reduce((sum, entry) => sum + entry.value, 0);
-      for (const entry of entries) {
-        entry.share = total > 0 ? (entry.value / total) * 100 : 0;
-      }
-      return { entries, total, hasRequest: true };
-    }
-
-    const tokens = metrics.tokens;
-    // Tool results ride inside the provider's input count. Carve the estimate
-    // out of input so the segments still sum to the provider total instead of
-    // counting the same tokens twice.
-    const toolTokens = Math.min(metrics.toolTokens, tokens.input);
-    const promptTokens = Math.max(0, tokens.input - toolTokens);
+    // The context view describes the active window: the prompt of the last
+    // completed request (uncached input + tools + the cached prefix).
+    const metrics = activeMetrics();
+    const request = metrics.lastRequest;
+    if (!request) return { entries: [], total: 0, hasRequest: false };
+    const tokens = request.tokens;
+    // The context window of the last request is its prompt: uncached input
+    // plus the cached prefix. Output/reasoning are generated, not part of it.
+    const toolTokens = Math.min(request.toolTokens, tokens.input);
     const entries = [
-      { key: "input", value: promptTokens, color: "var(--stats-input)", share: 0 },
+      {
+        key: "input",
+        value: Math.max(0, tokens.input - toolTokens),
+        color: "var(--stats-input)",
+        share: 0,
+      },
       { key: "toolResults", value: toolTokens, color: "var(--stats-tools)", share: 0 },
-      { key: "output", value: tokens.output, color: "var(--stats-output)", share: 0 },
-      { key: "reasoning", value: tokens.reasoning, color: "var(--stats-reason)", share: 0 },
       {
         key: "cache",
         value: tokens.cache.read + tokens.cache.write,
@@ -469,18 +417,6 @@ export function StatsView(props: { session: MountedSession }) {
         ? Math.min(limit.input, limit.context)
         : limit.input || limit.context;
     return window > 0 ? window : undefined;
-  });
-
-  const compactionAt = createMemo(() => {
-    const window = contextLimit();
-    if (window === undefined) return undefined;
-    // Mirrors the server's calculateCeiling: 15% of the window, at least 16k
-    // when the window has room for two reserves.
-    const reserve = Math.max(
-      Math.floor(window * 0.15),
-      window >= 2 * 16_000 ? 16_000 : 0,
-    );
-    return Math.min(1, Math.max(0, (window - reserve) / window));
   });
 
   const contextUsage = createMemo(() => {
@@ -561,37 +497,12 @@ export function StatsView(props: { session: MountedSession }) {
     return { entries, total };
   });
 
-  const systemParts = createMemo(() => {
+  // The prompt line links to the System prompt tab; the token estimate is the
+  // capture's own bytes ÷ 4, the same basis as the system segment above.
+  const systemPromptTokens = createMemo(() => {
     const cap = capture();
-    if (!cap) return { parts: [], total: 0 };
-    const parts = cap.parts
-      .map((part) => {
-        const tokens = Math.ceil(part.bytes / 4);
-        return {
-          order: part.order,
-          key: `${part.order}:${part.key}`,
-          label: part.labelKey ? t(part.labelKey) : part.label,
-          tokens,
-        };
-      })
-      .filter((part) => part.tokens > 0)
-      .sort((a, b) => a.order - b.order);
-    const total = parts.reduce((sum, part) => sum + part.tokens, 0);
-    // The bar is the system prompt's own composition, so its shares are within
-    // the system prompt, not within the whole context window.
-    return {
-      parts: parts.map((part, index) => ({
-        ...part,
-        share: total > 0 ? (part.tokens / total) * 100 : 0,
-        color: SYSTEM_COLORS[index % SYSTEM_COLORS.length]!,
-      })),
-      total,
-    };
+    return cap ? Math.ceil(cap.totalBytes / 4) : 0;
   });
-
-  const maxToolCalls = createMemo(() =>
-    Math.max(1, ...sessionMetrics().tools.map((tool) => tool.calls)),
-  );
 
   const currency = createMemo(
     () => new Intl.NumberFormat(locale, { style: "currency", currency: "USD" }),
@@ -599,13 +510,6 @@ export function StatsView(props: { session: MountedSession }) {
 
   const empty = createMemo(() => sessionMetrics().steps === 0);
   const modelLabel = createMemo(() => turnMetrics()?.model?.id ?? t("stats.unknownModel"));
-  const toolSuccess = createMemo(() => {
-    const metrics = sessionMetrics();
-    const finished = metrics.toolCalls.filter((call) => call.status !== "running").length;
-    if (finished === 0) return undefined;
-    const ok = metrics.toolCalls.filter((call) => call.status === "ok").length;
-    return (ok / finished) * 100;
-  });
 
   const toolDuration = (call: ToolCall) => {
     if (call.durationMs !== undefined) return call.durationMs;
@@ -620,19 +524,17 @@ export function StatsView(props: { session: MountedSession }) {
 
       <div class="stats-head">
         <h2 class="stats-title">{t("stats.title")}</h2>
-        <span class="stats-scope">
-          <Icon path={INFO} size={11} />
-          {t("stats.activeContext")}
-        </span>
-        <ctx.ui.Button
-          size="small"
-          variant={enabled() ? "danger" : "contrast"}
-          icon={enabled() ? "stop" : "fill-triangle-down"}
-          busy={observability.busy()}
-          onClick={() => void toggle(!enabled())}
-        >
-          {enabled() ? t("observability.stop") : t("observability.start")}
-        </ctx.ui.Button>
+        <span class="stats-spacer" />
+        <ctx.ui.Tooltip value={enabled() ? t("observability.stop") : t("observability.start")}>
+          <ctx.ui.IconButton
+            icon={enabled() ? "stop" : "fill-triangle-down"}
+            label={enabled() ? t("observability.stop") : t("observability.start")}
+            variant="ghost-muted"
+            size="small"
+            busy={observability.busy()}
+            onClick={() => void toggle(!enabled())}
+          />
+        </ctx.ui.Tooltip>
         <Show when={enabled()}>
           <ctx.ui.Tooltip value={t("stats.refresh")}>
             <ctx.ui.IconButton
@@ -656,60 +558,37 @@ export function StatsView(props: { session: MountedSession }) {
           aria-label={t("stats.title")}
         >
       <Show when={!enabled()}>
-        <div class="stats-empty">
-          <Icon path={STOP} size={22} fill="currentColor" />
-          <span class="stats-empty-title">{t("stats.disabled")}</span>
-          <span class="stats-empty-hint">{t("stats.disabledHint")}</span>
-          <ctx.ui.Button
-            size="small"
-            variant="contrast"
-            icon="fill-triangle-down"
-            busy={observability.busy()}
-            onClick={() => void toggle(true)}
-          >
-            {t("observability.start")}
-          </ctx.ui.Button>
-        </div>
+        {/* The header toggle is the only start action; no duplicate button here. */}
+        <EmptyState icon="stop" title={t("stats.disabled")} hint={t("stats.disabledHint")} />
       </Show>
 
       <Show when={enabled()}>
       <Show when={error()}>
-        <div class="stats-banner is-error">
-          <Icon path={INFO} size={12} />
-          <span>{t("stats.historyError")}: {error()}</span>
-        </div>
+        <ErrorBanner message={`${t("stats.historyError")}: ${error()}`} />
       </Show>
 
       <Show when={loading()}>
-        <div class="stats-banner">
-          <span class="stats-spinner" />
-          <span>{t("stats.loading")}</span>
-        </div>
+        <LoadingRow label={t("stats.loading")} />
       </Show>
 
       <Show
         when={!empty()}
         fallback={
-          <div class="stats-empty">
-            <Icon path={CHART} size={22} />
-            <span class="stats-empty-title">{t("stats.empty")}</span>
-            <span class="stats-empty-hint">{t("stats.emptyHint")}</span>
-          </div>
+          <EmptyState
+            icon="window-analytics"
+            title={t("stats.empty")}
+            hint={t("stats.emptyHint")}
+          />
         }
       >
         <section class="stats-card">
           <div class="stats-card-head">
-            <h3>{running() ? t("stats.currentTurn") : t("stats.lastTurn")}</h3>
+            <h3>{t("stats.rateCard")}</h3>
             <span class="stats-spacer" />
-            <Show
-              when={running()}
-              fallback={<span class="stats-pill">{t("stats.lastTurn")}</span>}
-            >
-              <span class="stats-pill is-live">
-                <span class="stats-pill-dot" />
-                {t("stats.generating")}
-              </span>
-            </Show>
+            <StatusChip
+              label={running() ? t("stats.generating") : t("stats.stopped")}
+              tone={running() ? "info" : "neutral"}
+            />
           </div>
 
           <div class="stats-hero">
@@ -722,18 +601,35 @@ export function StatsView(props: { session: MountedSession }) {
             </div>
             <div class="stats-hero-meta">
               <span class="stats-model" title={modelLabel()}>{modelLabel()}</span>
-              <span class="stats-agent">
-                {turnMetrics()?.agent ?? "—"} · {turnMetrics()?.steps.length ?? 0} {t("stats.steps")}
-              </span>
               <Show when={running() && currentRate() === undefined}>
                 <span class="stats-waiting">{t("stats.waiting")}</span>
               </Show>
-              <Show when={!running() && averageRate() !== undefined}>
-                <span class="stats-agent">
-                  {t("stats.avg")} {formatRate(averageRate(), locale)} {t("stats.rate")}
+              <Show when={averageRate() !== undefined}>
+                <span class="stats-hero-stat">
+                  {t("stats.sessionAvg")} <b>{formatRate(averageRate(), locale)}</b>{" "}
+                  {t("stats.rate")}
                 </span>
               </Show>
+              <span class="stats-hero-stat">
+                {t("stats.max")} <b>{formatRate(gaugeMax(), locale, 0)}</b> {t("stats.rate")}
+              </span>
             </div>
+          </div>
+
+          <RateChart
+            sessionSamples={sessionSamples()}
+            liveSamples={liveSamples()}
+            live={running()}
+            range={range()}
+            onRange={setRange}
+          />
+        </section>
+
+        <section class="stats-card">
+          <div class="stats-card-head">
+            <h3>{t("stats.turnCard")}</h3>
+            <span class="stats-spacer" />
+            <span class="stats-agent">{turnMetrics()?.agent ?? "—"}</span>
           </div>
 
           <div class="stats-quick">
@@ -753,14 +649,6 @@ export function StatsView(props: { session: MountedSession }) {
               <span class="stats-quick-value">{formatDuration(turnMetrics()?.firstTokenMs)}</span>
             </div>
           </div>
-
-          <RateChart
-            sessionSamples={sessionSamples()}
-            liveSamples={liveSamples()}
-            live={running()}
-            range={range()}
-            onRange={setRange}
-          />
 
           <div class="stats-metric-row">
             <div class="stats-metric">
@@ -792,26 +680,8 @@ export function StatsView(props: { session: MountedSession }) {
             </div>
           </div>
 
-          <div
-            class="stats-tool-list"
-            ref={toolList}
-            onScroll={(event) => {
-              const element = event.currentTarget;
-              stickToBottom =
-                element.scrollHeight - element.scrollTop - element.clientHeight <= 4;
-            }}
-            onPointerEnter={() => {
-              pointerInside = true;
-            }}
-            onPointerLeave={() => {
-              pointerInside = false;
-              followBottom();
-            }}
-          >
-            <Show
-              when={turnTools().calls.length > 0}
-              fallback={<div class="stats-tool-empty">{t("stats.noToolCalls")}</div>}
-            >
+          <Show when={turnTools().calls.length > 0}>
+            <div class="stats-tool-list">
               <For each={turnTools().calls}>
                 {(call) => {
                   const row = (
@@ -848,21 +718,24 @@ export function StatsView(props: { session: MountedSession }) {
                   );
                 }}
               </For>
-            </Show>
-          </div>
+            </div>
+          </Show>
         </section>
 
         <section class="stats-card">
           <div class="stats-card-head">
             <h3>{t("stats.session")}</h3>
-            <span class="stats-spacer" />
-            <span class="stats-table-count">
-              <b>{sessionMetrics().turns}</b> {t("stats.turns")} · <b>{sessionMetrics().steps}</b>{" "}
-              {t("stats.steps")}
-            </span>
           </div>
 
           <div class="stats-stat-grid">
+            <div class="stats-stat">
+              <div class="stats-stat-key">{t("stats.turns")}</div>
+              <div class="stats-stat-value">{sessionMetrics().turns}</div>
+            </div>
+            <div class="stats-stat">
+              <div class="stats-stat-key">{t("stats.steps")}</div>
+              <div class="stats-stat-value">{sessionMetrics().steps}</div>
+            </div>
             <div class="stats-stat">
               <div class="stats-stat-key">{t("stats.avgResponse")}</div>
               <div class="stats-stat-value">{formatDuration(sessionMetrics().averageStepMs)}</div>
@@ -879,90 +752,62 @@ export function StatsView(props: { session: MountedSession }) {
               </div>
             </div>
             <div class="stats-stat">
+              <div class="stats-stat-key">{t("stats.tokens")}</div>
+              <div class="stats-stat-value">
+                {formatTokens(totalTokens(sessionMetrics().tokens), locale)}
+              </div>
+            </div>
+            <div class="stats-stat">
               <div class="stats-stat-key">{t("stats.cost")}</div>
               <div class="stats-stat-value">
                 {currency().format(sessionMetrics().cost)} <small>USD</small>
               </div>
             </div>
           </div>
+        </section>
 
-          <div class="stats-token-head">
-            <Icon path={CHART} size={12} />
-            <span>{t("stats.tokens")}</span>
-            <b>{tokenParts().total > 0 ? formatTokens(tokenParts().total, locale) : "—"}</b>
+        <section class="stats-card">
+
+          <div class="stats-card-head">
+            <h3>{t("stats.contextCard")}</h3>
             <span class="stats-spacer" />
-            <div class="stats-token-view" role="group" aria-label={t("stats.tokenComposition")}>
-              <button
-                type="button"
-                classList={{ "is-active": tokenView() === "context" }}
-                onClick={() => setTokenView("context")}
-              >
-                {t("stats.tokenContext")}
-              </button>
-              <button
-                type="button"
-                classList={{ "is-active": tokenView() === "processed" }}
-                onClick={() => setTokenView("processed")}
-              >
-                {t("stats.tokenProcessed")}
-              </button>
-            </div>
-          </div>
-          <Show when={tokenView() === "processed"}>
-            <div class="stats-token-bar" role="img" aria-label={t("stats.tokenComposition")}>
-              <For each={tokenParts().entries}>
-                {(entry) => (
-                  <span
-                    class="stats-token-seg"
-                    title={`${t(`stats.${entry.key}`)}: ${formatTokens(entry.value, locale)} · ${formatPercent(entry.share, locale)}`}
-                    style={{
-                      width: `${entry.share}%`,
-                      background: entry.color,
-                    }}
-                  />
+            <Show when={contextLast()}>
+              <span class="stats-context-last">
+                {formatTokens(contextLast()!.value, locale)}
+              </span>
+            </Show>
+            <Show when={contextAccumulated() > 0}>
+              <span class="stats-context-total" title={t("stats.contextAccumulatedHint")}>
+                {t("stats.contextAccumulated", formatTokens(contextAccumulated(), locale))}
+              </span>
+            </Show>
+            <div class="stats-token-view" role="group" aria-label={t("stats.contextWindowSize")}>
+              <For each={CONTEXT_WINDOW_SIZES}>
+                {(size) => (
+                  <button
+                    type="button"
+                    classList={{ "is-active": contextWindow() === size }}
+                    onClick={() => setContextWindow(size)}
+                    title={t("stats.contextWindowSizeOption", size)}
+                  >
+                    {size}
+                  </button>
                 )}
               </For>
             </div>
-            <div class="stats-legend">
-              <For each={tokenParts().entries}>
-                {(entry) => (
-                  <span class="stats-legend-item">
-                    <span class="stats-legend-swatch" style={{ background: entry.color }} />
-                    {t(`stats.${entry.key}`)} <b>{formatTokens(entry.value, locale)}</b>{" "}
-                    <span class="stats-legend-share">{formatPercent(entry.share, locale)}</span>
-                  </span>
-                )}
-              </For>
-            </div>
-          </Show>
-
-          <div class="stats-note">
-            <Icon path={INFO} size={10} />
-            <span>
-              {tokenView() === "context"
-                ? tokenParts().hasRequest
-                  ? t("stats.contextHint")
-                  : t("stats.contextEmpty")
-                : t("stats.processedHint")}
-            </span>
           </div>
 
           <ContextChart
             samples={contextSeries()}
             checkpoints={contextMarks()}
-            accumulated={contextAccumulated()}
-            limit={contextLimit()}
+            windowSize={contextWindow()}
           />
 
-          <Show when={tokenView() === "context" && tokenParts().hasRequest}>
+          <Show when={tokenParts().hasRequest}>
             <div class="stats-context">
               <div class="stats-context-head">
-                <Show
-                  when={contextLimit() !== undefined}
-                  fallback={<span class="stats-context-title">{t("stats.contextComposition")}</span>}
-                >
-                  <span class="stats-context-title">{t("stats.contextWindow")}</span>
-                  <b>{formatTokens(tokenParts().total, locale)}</b>
+                <b>{formatTokens(tokenParts().total, locale)}</b>
+                <Show when={contextLimit() !== undefined}>
                   <span class="stats-context-sep">/</span>
                   <span>{formatTokens(contextLimit() ?? 0, locale)}</span>
                   <span class="stats-spacer" />
@@ -979,55 +824,18 @@ export function StatsView(props: { session: MountedSession }) {
               <div
                 class="stats-context-bar"
                 role="img"
-                aria-label={
-                  contextLimit() !== undefined
-                    ? t("stats.contextUsage", formatPercent(contextUsage(), locale, 1))
-                    : t("stats.contextComposition")
-                }
+                aria-label={t("stats.contextComposition")}
               >
-                <span
-                  class="stats-context-used"
-                  style={{
-                    width: `${contextLimit() !== undefined ? Math.min(100, contextUsage() ?? 0) : 100}%`,
-                  }}
-                >
-                  <For each={contextSources().entries}>
-                    {(entry) => (
-                      <span
-                        class="stats-context-seg"
-                        title={`${t(entry.labelKey)}: ${formatTokens(entry.value, locale)} · ${formatPercent(entry.share, locale)}`}
-                        style={{ width: `${entry.share}%`, background: entry.color }}
-                      />
-                    )}
-                  </For>
-                </span>
-                <Show when={compactionAt() !== undefined}>
-                  <span
-                    class="stats-context-marker"
-                    title={t(
-                      "stats.compactionAt",
-                      formatPercent((compactionAt() ?? 0) * 100, locale, 0),
-                    )}
-                    style={{ left: `${(compactionAt() ?? 0) * 100}%` }}
-                  />
-                </Show>
+                <For each={contextSources().entries}>
+                  {(entry) => (
+                    <span
+                      class="stats-context-seg"
+                      title={`${t(entry.labelKey)}: ${formatTokens(entry.value, locale)} · ${formatPercent(entry.share, locale)}`}
+                      style={{ width: `${entry.share}%`, background: entry.color }}
+                    />
+                  )}
+                </For>
               </div>
-              <Show when={compactionAt() !== undefined}>
-                <div class="stats-context-scale">
-                  <span
-                    class="stats-context-marker-label"
-                    title={t(
-                      "stats.compactionAt",
-                      formatPercent((compactionAt() ?? 0) * 100, locale, 0),
-                    )}
-                    style={{
-                      left: `${Math.min(90, Math.max(10, (compactionAt() ?? 0) * 100))}%`,
-                    }}
-                  >
-                    {t("stats.compactionPoint")}
-                  </span>
-                </div>
-              </Show>
               <div class="stats-legend">
                 <For each={contextSources().entries}>
                   {(entry) => (
@@ -1049,106 +857,16 @@ export function StatsView(props: { session: MountedSession }) {
                   </div>
                 }
               >
-                <div class="stats-context-subhead">
-                  {t("stats.contextSystemParts")}{" "}
-                  <b>{formatTokens(systemParts().total, locale)}</b>
-                </div>
-                <div
-                  class="stats-prompt-bar"
-                  role="img"
-                  aria-label={t("stats.contextSystemParts")}
+                <button
+                  type="button"
+                  class="stats-prompt-line"
+                  onClick={() => {
+                    ctx.layout.open(`${ctx.id}:${promptTabID}`, session);
+                  }}
                 >
-                  <For each={systemParts().parts}>
-                    {(part) => (
-                      <span
-                        class="stats-prompt-seg"
-                        title={`${part.label}: ${formatTokens(part.tokens, locale)} · ${formatPercent(part.share, locale)}`}
-                        style={{ width: `${part.share}%`, background: part.color }}
-                      />
-                    )}
-                  </For>
-                </div>
-                <div class="stats-legend">
-                  <For each={systemParts().parts}>
-                    {(part) => (
-                      <span class="stats-legend-item">
-                        <span class="stats-legend-swatch" style={{ background: part.color }} />
-                        {part.label} <b>{formatTokens(part.tokens, locale)}</b>{" "}
-                        <span class="stats-legend-share">
-                          {formatPercent(part.share, locale)}
-                        </span>
-                      </span>
-                    )}
-                  </For>
-                </div>
+                  {t("stats.promptLine", formatTokens(systemPromptTokens(), locale))}
+                </button>
               </Show>
-            </div>
-          </Show>
-
-          <div class="stats-metric">
-            <span class="stats-metric-lead is-tool">
-              <Icon path={TOOL} size={13} />
-            </span>
-            <span class="stats-metric-text">
-              <span class="stats-metric-key">{t("stats.tools")}</span>
-              <span class="stats-metric-value">
-                <b>{sessionMetrics().toolCalls.length}</b> {t("stats.calls")} ·{" "}
-                <b>{formatPercent(toolSuccess(), locale)}</b> {t("stats.successRate")} ·{" "}
-                <b>
-                  {formatDuration(
-                    sessionMetrics().tools.length > 0
-                      ? sessionMetrics().tools.reduce((sum, tool) => sum + tool.totalMs, 0) /
-                          Math.max(
-                            1,
-                            sessionMetrics().tools.reduce(
-                              (sum, tool) => sum + tool.ok + tool.error,
-                              0,
-                            ),
-                          )
-                      : undefined,
-                  )}
-                </b>{" "}
-                {t("stats.avgDuration")}
-              </span>
-            </span>
-          </div>
-
-          <Show when={sessionMetrics().tools.length > 0}>
-            <div class="stats-table">
-              <For each={sessionMetrics().tools}>
-                {(tool) => (
-                  <div class="stats-table-row" title={`${tool.name}: ${tool.ok} ${t("tool.ok")} · ${tool.error} ${t("tool.error")}`}>
-                    <span class="stats-table-name">{tool.name}</span>
-                    <span class="stats-bar-mini">
-                      <span style={{ width: `${(tool.calls / maxToolCalls()) * 100}%` }} />
-                    </span>
-                    <span class="stats-table-count">
-                      <b>{tool.calls}</b>
-                    </span>
-                  </div>
-                )}
-              </For>
-            </div>
-          </Show>
-
-          <Show when={sessionMetrics().models.length > 0}>
-            <div class="stats-models">
-              <For each={sessionMetrics().models}>
-                {(model, index) => (
-                  <div class="stats-model-row">
-                    <span
-                      class="stats-model-chip"
-                      style={{ background: index() === 0 ? "var(--stats-output)" : "var(--stats-reason)" }}
-                    />
-                    <span class="stats-model-name" title={`${model.providerID}/${model.id}`}>
-                      {model.label}
-                    </span>
-                    <span class="stats-model-count">
-                      {model.steps} {t("stats.steps")} · {formatTokens(totalTokens(model.tokens), locale)}
-                    </span>
-                  </div>
-                )}
-              </For>
             </div>
           </Show>
         </section>

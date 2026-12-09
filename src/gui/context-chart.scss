@@ -1,13 +1,5 @@
 .stats-context-chart {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
   margin-top: 4px;
-
-  .stats-chart-head {
-    flex-wrap: wrap;
-    row-gap: 2px;
-  }
 }
 
 .stats-context-svg {
@@ -19,43 +11,6 @@
     fill: var(--stats-input, #4b7cc9);
     fill-opacity: 0.12;
   }
-}
-
-.stats-context-requests {
-  color: var(--v2-text-text-faint, #6e6e6e);
-  font-size: 10px;
-  font-variant-numeric: tabular-nums;
-}
-
-.stats-context-window {
-  flex-shrink: 0;
-}
-
-.stats-context-count {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  color: var(--v2-text-text-muted, #9b9b9b);
-  font-size: 10px;
-}
-
-.stats-context-count-dot {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: var(--stats-reason, #b49cff);
-}
-
-.stats-context-last {
-  color: var(--v2-text-text-muted, #9b9b9b);
-  font-size: 10px;
-  font-variant-numeric: tabular-nums;
-}
-
-.stats-context-total {
-  color: var(--v2-text-text-faint, #6e6e6e);
-  font-size: 10px;
-  font-variant-numeric: tabular-nums;
 }
 
 .stats-context-point {

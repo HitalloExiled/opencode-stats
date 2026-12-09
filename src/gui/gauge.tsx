@@ -103,17 +103,6 @@ export function Gauge(props: {
         <text class="stats-gauge-unit" x={CX} y={86} text-anchor="middle">
           {t("stats.rate")}
         </text>
-        <text class="stats-gauge-edge" x={CX - R - 2} y={96} text-anchor="middle">
-          0
-        </text>
-        <text class="stats-gauge-edge" x={CX + R + 2} y={96} text-anchor="middle">
-          {formatRate(props.max, locale, 0)}
-        </text>
-        {props.average !== undefined && (
-          <text class="stats-gauge-avg-label" x={CX} y={96} text-anchor="middle">
-            {t("stats.avg")} {formatRate(props.average, locale)}
-          </text>
-        )}
       </svg>
     </>
   );

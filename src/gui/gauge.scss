@@ -1,7 +1,7 @@
 .stats-gauge {
   display: block;
   width: 100%;
-  max-width: 168px;
+  max-width: 120px;
   height: auto;
   overflow: visible;
 }
@@ -42,20 +42,8 @@
 .stats-gauge-unit {
   fill: var(--v2-text-text-faint, #6e6e6e);
   font-family: var(--font-family-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
-  font-size: 9.5px;
-  font-weight: 650;
-  letter-spacing: 0.4px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.5px;
   text-transform: uppercase;
-}
-
-.stats-gauge-edge {
-  fill: var(--v2-text-text-faint, #6e6e6e);
-  font-family: var(--font-family-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
-  font-size: 8.5px;
-}
-
-.stats-gauge-avg-label {
-  fill: var(--v2-text-text-muted, #9b9b9b);
-  font-family: var(--font-family-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
-  font-size: 8.5px;
 }
