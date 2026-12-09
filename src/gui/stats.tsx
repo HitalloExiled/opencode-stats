@@ -442,6 +442,18 @@ export function StatsView(props: { session: MountedSession }) {
     return (total / limit) * 100;
   });
 
+  const compactionAt = createMemo(() => {
+    const window = contextLimit();
+    if (window === undefined) return undefined;
+    // Mirrors the server's calculateCeiling: 15% of the window, at least 16k
+    // when the window has room for two reserves.
+    const reserve = Math.max(
+      Math.floor(window * 0.15),
+      window >= 2 * 16_000 ? 16_000 : 0,
+    );
+    return Math.min(1, Math.max(0, (window - reserve) / window));
+  });
+
   const contextSources = createMemo(() => {
     const metrics = activeMetrics();
     const request = metrics.lastRequest;
@@ -855,18 +867,55 @@ export function StatsView(props: { session: MountedSession }) {
               <div
                 class="stats-context-bar"
                 role="img"
-                aria-label={t("stats.contextComposition")}
+                aria-label={
+                  contextLimit() !== undefined
+                    ? t("stats.contextUsage", formatPercent(contextUsage(), locale, 1))
+                    : t("stats.contextComposition")
+                }
               >
-                <For each={contextSources().entries}>
-                  {(entry) => (
-                    <span
-                      class="stats-context-seg"
-                      title={`${t(entry.labelKey)}: ${formatTokens(entry.value, locale)} · ${formatPercent(entry.share, locale)}`}
-                      style={{ width: `${entry.share}%`, background: entry.color }}
-                    />
-                  )}
-                </For>
+                <span
+                  class="stats-context-used"
+                  style={{
+                    width: `${contextLimit() !== undefined ? Math.min(100, contextUsage() ?? 0) : 100}%`,
+                  }}
+                >
+                  <For each={contextSources().entries}>
+                    {(entry) => (
+                      <span
+                        class="stats-context-seg"
+                        title={`${t(entry.labelKey)}: ${formatTokens(entry.value, locale)} · ${formatPercent(entry.share, locale)}`}
+                        style={{ width: `${entry.share}%`, background: entry.color }}
+                      />
+                    )}
+                  </For>
+                </span>
+                <Show when={compactionAt() !== undefined}>
+                  <span
+                    class="stats-context-marker"
+                    title={t(
+                      "stats.compactionAt",
+                      formatPercent((compactionAt() ?? 0) * 100, locale, 0),
+                    )}
+                    style={{ left: `${(compactionAt() ?? 0) * 100}%` }}
+                  />
+                </Show>
               </div>
+              <Show when={compactionAt() !== undefined}>
+                <div class="stats-context-scale">
+                  <span
+                    class="stats-context-marker-label"
+                    title={t(
+                      "stats.compactionAt",
+                      formatPercent((compactionAt() ?? 0) * 100, locale, 0),
+                    )}
+                    style={{
+                      left: `${Math.min(90, Math.max(10, (compactionAt() ?? 0) * 100))}%`,
+                    }}
+                  >
+                    {t("stats.compactionPoint")}
+                  </span>
+                </div>
+              </Show>
               <div class="stats-legend">
                 <For each={contextSources().entries}>
                   {(entry) => (

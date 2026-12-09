@@ -491,9 +491,50 @@
   overflow: hidden;
 }
 
+// Used width relative to the context window; the remainder stays as the
+// bar's own background (free context).
+.stats-context-used {
+  display: flex;
+  height: 100%;
+  border-radius: 999px;
+  overflow: hidden;
+  transition: width 200ms ease;
+}
+
 .stats-context-seg {
   height: 100%;
   min-width: 0;
+}
+
+// The point where automatic compaction kicks in.
+.stats-context-marker {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  margin-left: -1px;
+  border-radius: 1px;
+  background: var(--v2-state-fg-warning);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--v2-background-bg-layer-02, #1a1a1a) 70%, transparent);
+  z-index: 1;
+}
+
+.stats-context-scale {
+  position: relative;
+  height: 10px;
+  margin-top: 1px;
+}
+
+.stats-context-marker-label {
+  position: absolute;
+  top: 0;
+  transform: translateX(-50%);
+  color: var(--v2-state-fg-warning);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.3px;
+  text-transform: uppercase;
+  white-space: nowrap;
 }
 
 // Card-head meta: the last plotted request and the session total.
