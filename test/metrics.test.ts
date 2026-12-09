@@ -21,8 +21,11 @@ import {
   mergeMessages,
   mergeTimeline,
   messageChars,
+  reuseToolCalls,
   stepMetrics,
+  toolCallFromPart,
 } from "../src/metrics";
+import type { ToolCall } from "../src/metrics";
 
 type AssistantInput = {
   id?: string;
@@ -167,6 +170,51 @@ describe("stepMetrics", () => {
     // Only the completed call has content ("ok" = 2 chars -> 1 token); the
     // error call carries no content and the running one has no result yet.
     expect(step.toolTokens).toBe(1);
+  });
+});
+
+describe("toolArgument", () => {
+  const call = (input: Record<string, unknown>, name = "bash") =>
+    toolCallFromPart(tool({ id: "t1", name, created: 1000, input }));
+
+  test("truncates the row but keeps the whole argument", () => {
+    const command = `bun run typecheck && bun run test plugins/stats/test plugins/plans/test plugins/notes/test plugins/memory/test`;
+    const result = call({ command });
+    expect(result.detail).toBe(`${command.slice(0, 63)}…`);
+    expect(result.detail?.length).toBe(64);
+    expect(result.full).toBe(command);
+  });
+
+  test("keeps newlines in the hover and flattens them in the row", () => {
+    const command = "bun run typecheck\nbun test plugins/stats/test\n";
+    const result = call({ command });
+    expect(result.full).toBe("bun run typecheck\nbun test plugins/stats/test");
+    expect(result.detail).toBe("bun run typecheck bun test plugins/stats/test");
+  });
+
+  test("execute gets a hover from its code", () => {
+    const result = call({ code: "const a = 1;\nconsole.log(a);" }, "execute");
+    expect(result.full).toBe("const a = 1;\nconsole.log(a);");
+    expect(result.detail).toBe("const a = 1; console.log(a);");
+  });
+
+  test("caps the hover at 2000 characters", () => {
+    const result = call({ command: "x".repeat(2100) });
+    expect(result.full).toHaveLength(2000);
+    expect(result.full?.endsWith("…")).toBe(true);
+  });
+
+  test("a streaming part has neither summary nor hover", () => {
+    const streaming = {
+      type: "tool",
+      id: "t2",
+      name: "bash",
+      state: { status: "streaming", input: '{"command":"ls -' },
+      time: { created: 1000 },
+    } as SessionMessageAssistantTool;
+    const result = toolCallFromPart(streaming);
+    expect(result.detail).toBeUndefined();
+    expect(result.full).toBeUndefined();
   });
 });
 
@@ -472,5 +520,35 @@ describe("mergeTimeline", () => {
 
     expect(merged.map((message) => message.id)).toEqual(["u1", "a1", "c1", "a2"]);
     expect((merged[1] as SessionMessageAssistant).tokens?.output).toBe(9);
+  });
+});
+
+describe("reuseToolCalls", () => {
+  const call = (patch: Partial<ToolCall>): ToolCall => ({
+    id: "t1",
+    name: "bash",
+    status: "ok",
+    durationMs: 120,
+    detail: "ls",
+    full: "ls -la",
+    ...patch,
+  });
+
+  test("keeps the object of a call that did not change", () => {
+    const previous = [call({})];
+    const next = [call({})];
+    expect(reuseToolCalls(previous, next)[0]).toBe(previous[0]);
+  });
+
+  test("replaces the object when the call changed", () => {
+    const previous = [call({ status: "running", durationMs: undefined })];
+    const next = [call({ status: "ok" })];
+    expect(reuseToolCalls(previous, next)[0]).toBe(next[0]);
+  });
+
+  test("drops a call that left the list", () => {
+    const previous = [call({}), call({ id: "t2" })];
+    const next = reuseToolCalls(previous, [call({ id: "t2" })]);
+    expect(next.map((item) => item.id)).toEqual(["t2"]);
   });
 });

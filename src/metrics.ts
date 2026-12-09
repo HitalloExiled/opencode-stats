@@ -28,6 +28,8 @@ export type ToolCall = {
   startedAt?: number | undefined;
   /** Short argument summary, e.g. a path or command. */
   detail?: string | undefined;
+  /** The whole argument, for a hover; newlines kept, capped. */
+  full?: string | undefined;
 };
 
 export type StepMetrics = {
@@ -165,6 +167,7 @@ const toolStart = (part: Extract<SessionMessageAssistant["content"][number], { t
 const DETAIL_KEYS = [
   "description",
   "command",
+  "code",
   "filePath",
   "path",
   "pattern",
@@ -174,19 +177,27 @@ const DETAIL_KEYS = [
   "name",
 ] as const;
 
-function toolDetail(
+/** Row summary (63 chars, one line) and the hover text (whole argument). */
+const DETAIL_MAX = 64;
+const FULL_MAX = 2000;
+
+function toolArgument(
   part: Extract<SessionMessageAssistant["content"][number], { type: "tool" }>,
-): string | undefined {
-  if (part.state.status === "streaming") return undefined;
+): { detail?: string | undefined; full?: string | undefined } {
+  if (part.state.status === "streaming") return {};
   const input = part.state.input;
   for (const key of DETAIL_KEYS) {
     const value = input[key];
     if (typeof value === "string" && value.trim()) {
-      const text = value.replace(/\s+/g, " ").trim();
-      return text.length > 64 ? `${text.slice(0, 63)}…` : text;
+      const raw = value.trim();
+      const flat = raw.replace(/\s+/g, " ").trim();
+      return {
+        detail: flat.length > DETAIL_MAX ? `${flat.slice(0, DETAIL_MAX - 1)}…` : flat,
+        full: raw.length > FULL_MAX ? `${raw.slice(0, FULL_MAX - 1)}…` : raw,
+      };
     }
   }
-  return undefined;
+  return {};
 }
 
 /**
@@ -215,7 +226,7 @@ export function toolCallFromPart(
 ): ToolCall {
   const status = toolStatus(part);
   const startedAt = toolStart(part);
-  const detail = toolDetail(part);
+  const { detail, full } = toolArgument(part);
   return {
     id: part.id,
     name: part.name,
@@ -225,7 +236,37 @@ export function toolCallFromPart(
       : {}),
     ...(status === "running" ? { startedAt } : {}),
     ...(detail ? { detail } : {}),
+    ...(full ? { full } : {}),
   };
+}
+
+function sameToolCall(a: ToolCall, b: ToolCall): boolean {
+  return (
+    a.id === b.id &&
+    a.name === b.name &&
+    a.status === b.status &&
+    a.durationMs === b.durationMs &&
+    a.startedAt === b.startedAt &&
+    a.detail === b.detail &&
+    a.full === b.full
+  );
+}
+
+/**
+ * Rebuilds the list keeping the object of every call that did not change. The
+ * live sampler recomputes all calls on each tick; without stable identity every
+ * row re-renders, and a row swapped under the pointer drops its open hover.
+ */
+export function reuseToolCalls(
+  previous: readonly ToolCall[],
+  next: readonly ToolCall[],
+): ToolCall[] {
+  const before = new Map<string, ToolCall>();
+  for (const call of previous) before.set(call.id, call);
+  return next.map((call) => {
+    const same = before.get(call.id);
+    return same !== undefined && sameToolCall(same, call) ? same : call;
+  });
 }
 
 /** Exact and estimated metrics for one assistant step. */
