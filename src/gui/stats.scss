@@ -259,6 +259,10 @@
   }
 }
 
+.stats-tool-wrap {
+  position: relative;
+}
+
 .stats-tool-list {
   display: flex;
   flex-direction: column;
@@ -266,6 +270,31 @@
   max-height: 186px;
   overflow-y: auto;
   scrollbar-width: thin;
+}
+
+// Floating jump-to-bottom: visible while the list is scrolled away from the
+// bottom, outside the scroll area so it never moves with the rows.
+.stats-tool-bottom {
+  position: absolute;
+  right: 4px;
+  bottom: 4px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid var(--v2-border-border-muted, #303030);
+  border-radius: 999px;
+  background: var(--v2-background-bg-layer-02, #1a1a1a);
+  color: var(--v2-text-text-muted, #9b9b9b);
+  cursor: pointer;
+  z-index: 1;
+
+  &:hover {
+    background: var(--v2-overlay-simple-overlay-hover, #262626);
+    color: var(--v2-text-text-base, #e8e8e8);
+  }
 }
 
 .stats-tool-row {

@@ -99,6 +99,7 @@ const BRAIN =
 const TOOL =
   "M10.6 2.3a3.2 3.2 0 0 0-3.9 4.1l-4 4a1.4 1.4 0 0 0 2 2l4-4a3.2 3.2 0 0 0 4.1-3.9l-1.8 1.8-1.9-.2-.2-1.9 1.7-1.9Z";
 const INFO = "M8 2.3A5.7 5.7 0 1 0 8 13.7 5.7 5.7 0 0 0 8 2.3Zm0 4.4v3.1M8 5.2v.1";
+const CHEVRON_DOWN = "M4 6.5 8 10.5 12 6.5";
 
 export function StatsView(props: { session: MountedSession }) {
   const ctx = usePlugin();
@@ -363,12 +364,13 @@ export function StatsView(props: { session: MountedSession }) {
   // user scrolled up to read an earlier call, leave their position alone. A
   // pointer resting on the list pauses the follow: a new call would otherwise
   // slide the hovered row out from under the pointer and drop its tooltip.
+  // The floating button brings the view back and re-arms the follow.
   let toolList: HTMLDivElement | undefined;
-  let stickToBottom = true;
+  const [atBottom, setAtBottom] = createSignal(true);
   let pointerInside = false;
   const followBottom = () => {
     const element = toolList;
-    if (!element || !stickToBottom) return;
+    if (!element || !atBottom()) return;
     element.scrollTop = element.scrollHeight;
   };
   createEffect(
@@ -709,58 +711,74 @@ export function StatsView(props: { session: MountedSession }) {
           </div>
 
           <Show when={turnTools().calls.length > 0}>
-            <div
-              class="stats-tool-list"
-              ref={toolList}
-              onScroll={(event) => {
-                const element = event.currentTarget;
-                stickToBottom =
-                  element.scrollHeight - element.scrollTop - element.clientHeight <= 4;
-              }}
-              onPointerEnter={() => {
-                pointerInside = true;
-              }}
-              onPointerLeave={() => {
-                pointerInside = false;
-                followBottom();
-              }}
-            >
-              <For each={turnTools().calls}>
-                {(call) => {
-                  const row = (
-                    <div class="stats-tool-row">
-                      <span class={`stats-status is-${call.status}`} />
-                      <span class="stats-tool-name">{call.name}</span>
-                      <Show when={call.detail}>
-                        <span class="stats-tool-detail">{call.detail}</span>
-                      </Show>
-                      <span class="stats-spacer" />
-                      <span
-                        class="stats-tool-duration"
-                        classList={{
-                          "is-error": call.status === "error",
-                          "is-live": call.status === "running",
-                        }}
-                      >
-                        {call.durationMs !== undefined
-                          ? formatDuration(call.durationMs)
-                          : call.startedAt !== undefined
-                            ? formatDuration(toolDuration(call))
-                            : t("tool.running")}
-                      </span>
-                    </div>
-                  );
-                  return call.full !== undefined ? (
-                    <ctx.ui.Tooltip
-                      value={<div class="stats-tool-full">{call.full}</div>}
-                    >
-                      {row}
-                    </ctx.ui.Tooltip>
-                  ) : (
-                    row
+            <div class="stats-tool-wrap">
+              <div
+                class="stats-tool-list"
+                ref={toolList}
+                onScroll={(event) => {
+                  const element = event.currentTarget;
+                  setAtBottom(
+                    element.scrollHeight - element.scrollTop - element.clientHeight <= 4,
                   );
                 }}
-              </For>
+                onPointerEnter={() => {
+                  pointerInside = true;
+                }}
+                onPointerLeave={() => {
+                  pointerInside = false;
+                  followBottom();
+                }}
+              >
+                <For each={turnTools().calls}>
+                  {(call) => {
+                    const row = (
+                      <div class="stats-tool-row">
+                        <span class={`stats-status is-${call.status}`} />
+                        <span class="stats-tool-name">{call.name}</span>
+                        <Show when={call.detail}>
+                          <span class="stats-tool-detail">{call.detail}</span>
+                        </Show>
+                        <span class="stats-spacer" />
+                        <span
+                          class="stats-tool-duration"
+                          classList={{
+                            "is-error": call.status === "error",
+                            "is-live": call.status === "running",
+                          }}
+                        >
+                          {call.durationMs !== undefined
+                            ? formatDuration(call.durationMs)
+                            : call.startedAt !== undefined
+                              ? formatDuration(toolDuration(call))
+                              : t("tool.running")}
+                        </span>
+                      </div>
+                    );
+                    return call.full !== undefined ? (
+                      <ctx.ui.Tooltip value={<div class="stats-tool-full">{call.full}</div>}>
+                        {row}
+                      </ctx.ui.Tooltip>
+                    ) : (
+                      row
+                    );
+                  }}
+                </For>
+              </div>
+              <Show when={!atBottom()}>
+                <button
+                  type="button"
+                  class="stats-tool-bottom"
+                  title={t("stats.toolsBottom")}
+                  aria-label={t("stats.toolsBottom")}
+                  onClick={() => {
+                    setAtBottom(true);
+                    const element = toolList;
+                    if (element) element.scrollTop = element.scrollHeight;
+                  }}
+                >
+                  <Icon path={CHEVRON_DOWN} size={12} />
+                </button>
+              </Show>
             </div>
           </Show>
         </section>
