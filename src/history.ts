@@ -361,6 +361,9 @@ export function accumulatedTokens(samples: readonly ContextSample[]): number {
   return total;
 }
 
+/** Sliding window label of the rate chart; each spans its `WINDOW_MINUTES`. */
+export type ChartRange = "1m" | "3m" | "5m";
+
 /**
  * Default number of requests the context chart's sliding window shows,
  * selectable from `CONTEXT_WINDOW_SIZES`.

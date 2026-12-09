@@ -22,6 +22,7 @@ import { formatClock, formatRate } from "../format";
 import {
   areaPath,
   averageValue,
+  type ChartRange,
   chartScale,
   fillIdleGaps,
   isWindowFull,
@@ -33,8 +34,6 @@ import {
 } from "../history";
 import { useLocale, useT } from "./i18n";
 import chartCss from "./chart.scss?inline";
-
-export type ChartRange = "1m" | "3m" | "5m";
 
 /** Minutes spanned by each sliding window, keyed by its range label. */
 const WINDOW_MINUTES: Record<ChartRange, number> = {

@@ -50,10 +50,10 @@ import {
   niceScale,
   requestWindow,
   stepSamples,
-  CONTEXT_WINDOW_DEFAULT,
   CONTEXT_WINDOW_SIZES,
 } from "../history";
-import { RateChart, type ChartRange } from "./chart";
+import { RateChart } from "./chart";
+import { viewSettingsFor } from "./view-settings";
 import { ContextChart } from "./context-chart";
 import { CostChart } from "./cost-chart";
 import { Gauge } from "./gauge";
@@ -100,15 +100,9 @@ const TOOL =
   "M10.6 2.3a3.2 3.2 0 0 0-3.9 4.1l-4 4a1.4 1.4 0 0 0 2 2l4-4a3.2 3.2 0 0 0 4.1-3.9l-1.8 1.8-1.9-.2-.2-1.9 1.7-1.9Z";
 const INFO = "M8 2.3A5.7 5.7 0 1 0 8 13.7 5.7 5.7 0 0 0 8 2.3Zm0 4.4v3.1M8 5.2v.1";
 
-// The panel content remounts when its tab or the routed turn changes; the
-// selection is a viewing preference, so it lives outside the component instead
-// of snapping back to the default on every remount.
-const [range, setRange] = createSignal<ChartRange>("5m");
-// Same for the context chart's request-count window.
-const [contextWindow, setContextWindow] = createSignal<number>(CONTEXT_WINDOW_DEFAULT);
-
 export function StatsView(props: { session: MountedSession }) {
   const ctx = usePlugin();
+  const settings = viewSettingsFor(ctx);
   const panel = usePanel();
   const t = useT();
   const locale = useLocale();
@@ -161,7 +155,7 @@ export function StatsView(props: { session: MountedSession }) {
   const contextAccumulated = createMemo(() => accumulatedTokens(contextSeries()));
   // Head meta: the last plotted request and the window it belongs to. The
   // selector lives here too, so the chart only receives the chosen size.
-  const contextVisible = createMemo(() => requestWindow(contextSeries(), contextWindow()));
+  const contextVisible = createMemo(() => requestWindow(contextSeries(), settings.contextWindow()));
   const contextLast = createMemo(() => contextVisible()[contextVisible().length - 1]);
 
   // Live samples live in a module store fed by the shared ticker, keyed by the
@@ -642,8 +636,8 @@ export function StatsView(props: { session: MountedSession }) {
             sessionSamples={sessionSamples()}
             liveSamples={liveSamples()}
             live={running()}
-            range={range()}
-            onRange={setRange}
+            range={settings.range()}
+            onRange={settings.setRange}
           />
         </section>
 
@@ -823,8 +817,8 @@ export function StatsView(props: { session: MountedSession }) {
                 {(size) => (
                   <button
                     type="button"
-                    classList={{ "is-active": contextWindow() === size }}
-                    onClick={() => setContextWindow(size)}
+                    classList={{ "is-active": settings.contextWindow() === size }}
+                    onClick={() => settings.setContextWindow(size)}
                     title={t("stats.contextWindowSizeOption", size)}
                   >
                     {size}
@@ -837,7 +831,7 @@ export function StatsView(props: { session: MountedSession }) {
           <ContextChart
             samples={contextSeries()}
             checkpoints={contextMarks()}
-            windowSize={contextWindow()}
+            windowSize={settings.contextWindow()}
           />
 
           <Show when={tokenParts().hasRequest}>
