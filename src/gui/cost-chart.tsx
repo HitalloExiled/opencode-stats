@@ -26,6 +26,7 @@ import {
   Show,
 } from "solid-js";
 import { usePlugin } from "@opencode/plugin/gui";
+import { EmptyState, ErrorBanner, LoadingRow } from "opencode-shared/gui";
 
 import {
   axisEnd,
@@ -474,26 +475,23 @@ export function CostChart(props: { active: boolean }) {
         </div>
 
         <Show when={error()}>
-          <div class="stats-banner is-error">
-            <span>{t("stats.costError")}: {error()}</span>
-            <span class="stats-spacer" />
-            <ctx.ui.Button size="small" variant="contrast" onClick={retry}>
-              {t("stats.costRetry")}
-            </ctx.ui.Button>
-          </div>
+          <ErrorBanner
+            message={`${t("stats.costError")}: ${error()}`}
+            retryLabel={t("stats.costRetry")}
+            onRetry={retry}
+          />
         </Show>
 
         <Show when={loading() && !loaded()}>
-          <div class="stats-banner">
-            <span class="stats-spinner" />
-            <span>{t("stats.costLoading")}</span>
-          </div>
+          <LoadingRow label={t("stats.costLoading")} />
         </Show>
 
         <Show when={loaded() && gatewayBlocked()}>
-          <div class="stats-note">
-            <span>{t("stats.costGatewayEmpty")}</span>
-          </div>
+          <EmptyState
+            icon="stop"
+            title={t("stats.costGatewayEmpty")}
+            hint={t("stats.costGatewayEmptyHint")}
+          />
         </Show>
 
         <Show when={provider() && !gatewayBlocked()}>

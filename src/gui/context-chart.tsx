@@ -2,8 +2,9 @@
  * Context growth chart.
  *
  * One point per request: the prompt size the provider reported (uncached input
- * plus the cached prefix). Completed compactions become vertical checkpoints so
- * the reset is visible without opening the context composition card.
+ * plus the cached prefix). Completed compactions become vertical checkpoints.
+ * The card head (title, last/accumulated values and the window selector) lives
+ * in stats.tsx; this component draws the plot only.
  *
  * Context is drawn from the transcript, not from the capture store: metrics and
  * history live in the window. The geometry is the same pure SVG path code the
@@ -12,7 +13,7 @@
 
 import { createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 
-import { formatNumber, formatPercent, formatTokens } from "../format";
+import { formatTokens } from "../format";
 import {
   areaPath,
   checkpointIndex,
@@ -22,8 +23,6 @@ import {
   requestWindow,
   requestWindowCheckpoints,
   tokenScale,
-  CONTEXT_WINDOW_DEFAULT,
-  CONTEXT_WINDOW_SIZES,
   type CompactionCheckpoint,
   type ContextSample,
 } from "../history";
@@ -54,13 +53,8 @@ export function ContextChart(props: {
    */
   samples: readonly ContextSample[];
   checkpoints: readonly CompactionCheckpoint[];
-  /**
-   * Session-wide total shown in the header. Always the full series, so it
-   * never changes when the window selector narrows what is drawn.
-   */
-  accumulated: number;
-  /** Context window of the model, for the last-value percentage. */
-  limit?: number | undefined;
+  /** How many requests the x axis shows; the selector lives in the card head. */
+  windowSize: number;
 }) {
   const t = useT();
   const locale = useLocale();
@@ -80,10 +74,8 @@ export function ContextChart(props: {
     onCleanup(() => observer.disconnect());
   });
 
-  // How many requests the x axis shows; the user can widen/narrow it.
-  const [windowSize, setWindowSize] = createSignal<number>(CONTEXT_WINDOW_DEFAULT);
-
-  const visible = createMemo(() => requestWindow(props.samples, windowSize()));
+  // How many requests the x axis shows; the selector lives in the card head.
+  const visible = createMemo(() => requestWindow(props.samples, props.windowSize));
   const windowedMarks = createMemo(() => requestWindowCheckpoints(props.checkpoints, visible()));
 
   const scaleMax = createMemo(() => tokenScale(maxValue(visible()) ?? 0));
@@ -91,15 +83,7 @@ export function ContextChart(props: {
 
   const line = createMemo(() => linePath(points(), pw(), PH));
   const area = createMemo(() => areaPath(points(), pw(), PH));
-  const last = createMemo(() => visible()[visible().length - 1]);
   const dots = createMemo(() => points().length <= MAX_DOTS);
-
-  const lastShare = createMemo(() => {
-    const limit = props.limit;
-    const sample = last();
-    if (limit === undefined || limit <= 0 || !sample) return undefined;
-    return (sample.value / limit) * 100;
-  });
 
   const marks = createMemo(() => {
     const windowed = visible();
@@ -147,56 +131,6 @@ export function ContextChart(props: {
       <style>{BASE_CSS}</style>
       <style>{CSS}</style>
       <div class="stats-chart stats-context-chart" ref={host}>
-        <div class="stats-chart-head">
-          <span class="stats-chart-title" title={t("stats.contextGrowthHint")}>
-            {t("stats.contextGrowth")}
-          </span>
-          <span class="stats-chart-spacer" />
-          <Show when={visible().length > 0}>
-            <span class="stats-context-requests">{t("stats.contextRequests", visible().length)}</span>
-          </Show>
-          <div class="stats-token-view stats-context-window" role="group" aria-label={t("stats.contextWindowSize")}>
-            <For each={CONTEXT_WINDOW_SIZES}>
-              {(size) => (
-                <button
-                  type="button"
-                  classList={{ "is-active": windowSize() === size }}
-                  onClick={() => setWindowSize(size)}
-                  title={t("stats.contextWindowSizeOption", size)}
-                >
-                  {size}
-                </button>
-              )}
-            </For>
-          </div>
-          <Show when={marks().length > 0}>
-            <span class="stats-context-count">
-              <span class="stats-context-count-dot" />
-              {t("stats.checkpoints", marks().length)}
-            </span>
-          </Show>
-          <Show when={last()}>
-            <span
-              class="stats-context-last"
-              title={
-                lastShare() !== undefined
-                  ? t("stats.contextUsage", formatPercent(lastShare(), locale))
-                  : undefined
-              }
-            >
-              {formatTokens(last()!.value, locale)} {t("stats.tokens")}
-            </span>
-          </Show>
-          <Show when={props.accumulated > 0}>
-            <span
-              class="stats-context-total"
-              title={`${t("stats.contextAccumulatedHint")} · ${formatNumber(props.accumulated, locale)}`}
-            >
-              {t("stats.contextAccumulated", formatTokens(props.accumulated, locale))}
-            </span>
-          </Show>
-        </div>
-
         <svg
           class="stats-chart-svg stats-context-svg"
           viewBox={`0 0 ${width()} ${H}`}
