@@ -365,6 +365,28 @@ export function StatsView(props: { session: MountedSession }) {
     };
   });
 
+  // Follow new tool calls only while the list is already at the bottom; if the
+  // user scrolled up to read an earlier call, leave their position alone. A
+  // pointer resting on the list pauses the follow: a new call would otherwise
+  // slide the hovered row out from under the pointer and drop its tooltip.
+  let toolList: HTMLDivElement | undefined;
+  let stickToBottom = true;
+  let pointerInside = false;
+  const followBottom = () => {
+    const element = toolList;
+    if (!element || !stickToBottom) return;
+    element.scrollTop = element.scrollHeight;
+  };
+  createEffect(
+    on(
+      () => `${turnMetrics()?.promptID ?? ""}:${turnTools().calls.length}`,
+      () => {
+        if (pointerInside) return;
+        followBottom();
+      },
+    ),
+  );
+
   const tokenParts = createMemo(() => {
     // The context view describes the active window: the prompt of the last
     // completed request (uncached input + tools + the cached prefix).
@@ -681,7 +703,22 @@ export function StatsView(props: { session: MountedSession }) {
           </div>
 
           <Show when={turnTools().calls.length > 0}>
-            <div class="stats-tool-list">
+            <div
+              class="stats-tool-list"
+              ref={toolList}
+              onScroll={(event) => {
+                const element = event.currentTarget;
+                stickToBottom =
+                  element.scrollHeight - element.scrollTop - element.clientHeight <= 4;
+              }}
+              onPointerEnter={() => {
+                pointerInside = true;
+              }}
+              onPointerLeave={() => {
+                pointerInside = false;
+                followBottom();
+              }}
+            >
               <For each={turnTools().calls}>
                 {(call) => {
                   const row = (
