@@ -267,9 +267,20 @@
   display: flex;
   flex-direction: column;
   gap: 1px;
-  max-height: 186px;
+  // Fixed at five rows: 5 x 32px (row = 8px padding + 24px line-height inherited
+  // from the host) + 4 x 1px gaps. Scrolls past five, sixth row fully hidden.
+  height: 164px;
   overflow-y: auto;
   scrollbar-width: thin;
+}
+
+.stats-tool-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  color: var(--v2-text-text-faint, #6e6e6e);
+  font-size: 10px;
 }
 
 // Floating jump-to-bottom: visible while the list is scrolled away from the

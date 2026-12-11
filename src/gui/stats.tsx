@@ -710,77 +710,78 @@ export function StatsView(props: { session: MountedSession }) {
             </div>
           </div>
 
-          <Show when={turnTools().calls.length > 0}>
-            <div class="stats-tool-wrap">
-              <div
-                class="stats-tool-list"
-                ref={toolList}
-                onScroll={(event) => {
-                  const element = event.currentTarget;
-                  setAtBottom(
-                    element.scrollHeight - element.scrollTop - element.clientHeight <= 4,
+          <div class="stats-tool-wrap">
+            <div
+              class="stats-tool-list"
+              ref={toolList}
+              onScroll={(event) => {
+                const element = event.currentTarget;
+                setAtBottom(
+                  element.scrollHeight - element.scrollTop - element.clientHeight <= 4,
+                );
+              }}
+              onPointerEnter={() => {
+                pointerInside = true;
+              }}
+              onPointerLeave={() => {
+                pointerInside = false;
+                followBottom();
+              }}
+            >
+              <Show when={turnTools().calls.length === 0}>
+                <div class="stats-tool-empty">{t("stats.noToolCalls")}</div>
+              </Show>
+              <For each={turnTools().calls}>
+                {(call) => {
+                  const row = (
+                    <div class="stats-tool-row">
+                      <span class={`stats-status is-${call.status}`} />
+                      <span class="stats-tool-name">{call.name}</span>
+                      <Show when={call.detail}>
+                        <span class="stats-tool-detail">{call.detail}</span>
+                      </Show>
+                      <span class="stats-spacer" />
+                      <span
+                        class="stats-tool-duration"
+                        classList={{
+                          "is-error": call.status === "error",
+                          "is-live": call.status === "running",
+                        }}
+                      >
+                        {call.durationMs !== undefined
+                          ? formatDuration(call.durationMs)
+                          : call.startedAt !== undefined
+                            ? formatDuration(toolDuration(call))
+                            : t("tool.running")}
+                      </span>
+                    </div>
+                  );
+                  return call.full !== undefined ? (
+                    <ctx.ui.Tooltip value={<div class="stats-tool-full">{call.full}</div>}>
+                      {row}
+                    </ctx.ui.Tooltip>
+                  ) : (
+                    row
                   );
                 }}
-                onPointerEnter={() => {
-                  pointerInside = true;
-                }}
-                onPointerLeave={() => {
-                  pointerInside = false;
-                  followBottom();
+              </For>
+            </div>
+            <Show when={!atBottom()}>
+              <button
+                type="button"
+                class="stats-tool-bottom"
+                title={t("stats.toolsBottom")}
+                aria-label={t("stats.toolsBottom")}
+                onClick={() => {
+                  setAtBottom(true);
+                  const element = toolList;
+                  if (element) element.scrollTop = element.scrollHeight;
                 }}
               >
-                <For each={turnTools().calls}>
-                  {(call) => {
-                    const row = (
-                      <div class="stats-tool-row">
-                        <span class={`stats-status is-${call.status}`} />
-                        <span class="stats-tool-name">{call.name}</span>
-                        <Show when={call.detail}>
-                          <span class="stats-tool-detail">{call.detail}</span>
-                        </Show>
-                        <span class="stats-spacer" />
-                        <span
-                          class="stats-tool-duration"
-                          classList={{
-                            "is-error": call.status === "error",
-                            "is-live": call.status === "running",
-                          }}
-                        >
-                          {call.durationMs !== undefined
-                            ? formatDuration(call.durationMs)
-                            : call.startedAt !== undefined
-                              ? formatDuration(toolDuration(call))
-                              : t("tool.running")}
-                        </span>
-                      </div>
-                    );
-                    return call.full !== undefined ? (
-                      <ctx.ui.Tooltip value={<div class="stats-tool-full">{call.full}</div>}>
-                        {row}
-                      </ctx.ui.Tooltip>
-                    ) : (
-                      row
-                    );
-                  }}
-                </For>
-              </div>
-              <Show when={!atBottom()}>
-                <button
-                  type="button"
-                  class="stats-tool-bottom"
-                  title={t("stats.toolsBottom")}
-                  aria-label={t("stats.toolsBottom")}
-                  onClick={() => {
-                    setAtBottom(true);
-                    const element = toolList;
-                    if (element) element.scrollTop = element.scrollHeight;
-                  }}
-                >
-                  <Icon path={CHEVRON_DOWN} size={12} />
-                </button>
-              </Show>
-            </div>
-          </Show>
+                <Icon path={CHEVRON_DOWN} size={12} />
+              </button>
+            </Show>
+          </div>
         </section>
 
         <section class="stats-card">
