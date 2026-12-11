@@ -267,7 +267,9 @@
   display: flex;
   flex-direction: column;
   gap: 1px;
-  max-height: 186px;
+  // Fixed at five rows: 5 x 32px (row = 8px padding + 24px line-height inherited
+  // from the host) + 4 x 1px gaps. Scrolls past five, sixth row fully hidden.
+  height: 164px;
   overflow-y: auto;
   scrollbar-width: thin;
 }
