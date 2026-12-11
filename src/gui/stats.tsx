@@ -728,6 +728,9 @@ export function StatsView(props: { session: MountedSession }) {
                 followBottom();
               }}
             >
+              <Show when={turnTools().calls.length === 0}>
+                <div class="stats-tool-empty">{t("stats.noToolCalls")}</div>
+              </Show>
               <For each={turnTools().calls}>
                 {(call) => {
                   const row = (

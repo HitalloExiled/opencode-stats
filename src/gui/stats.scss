@@ -274,6 +274,15 @@
   scrollbar-width: thin;
 }
 
+.stats-tool-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  color: var(--v2-text-text-faint, #6e6e6e);
+  font-size: 10px;
+}
+
 // Floating jump-to-bottom: visible while the list is scrolled away from the
 // bottom, outside the scroll area so it never moves with the rows.
 .stats-tool-bottom {
