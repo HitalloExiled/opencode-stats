@@ -177,11 +177,10 @@ describe("toolArgument", () => {
   const call = (input: Record<string, unknown>, name = "bash") =>
     toolCallFromPart(tool({ id: "t1", name, created: 1000, input }));
 
-  test("truncates the row but keeps the whole argument", () => {
+  test("keeps the whole argument in the row summary and the hover", () => {
     const command = `bun run typecheck && bun run test plugins/stats/test plugins/plans/test plugins/notes/test plugins/memory/test`;
     const result = call({ command });
-    expect(result.detail).toBe(`${command.slice(0, 63)}…`);
-    expect(result.detail?.length).toBe(64);
+    expect(result.detail).toBe(command);
     expect(result.full).toBe(command);
   });
 

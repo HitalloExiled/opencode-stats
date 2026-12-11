@@ -177,8 +177,7 @@ const DETAIL_KEYS = [
   "name",
 ] as const;
 
-/** Row summary (63 chars, one line) and the hover text (whole argument). */
-const DETAIL_MAX = 64;
+/** Row summary (flattened to one line; the GUI ellipsizes it when it doesn't fit) and the hover text (whole argument). */
 const FULL_MAX = 2000;
 
 function toolArgument(
@@ -192,7 +191,7 @@ function toolArgument(
       const raw = value.trim();
       const flat = raw.replace(/\s+/g, " ").trim();
       return {
-        detail: flat.length > DETAIL_MAX ? `${flat.slice(0, DETAIL_MAX - 1)}…` : flat,
+        detail: flat,
         full: raw.length > FULL_MAX ? `${raw.slice(0, FULL_MAX - 1)}…` : raw,
       };
     }
