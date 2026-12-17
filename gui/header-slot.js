@@ -107,7 +107,7 @@ function createHeaderSlot(bundle) {
                 ui.text(`${fmt.formatRate(rate)} ${T("stats.rate")}`, {
                     size: 11,
                     weight: 650,
-                    color: "icon-accent",
+                    color: "accent",
                     tabular: true,
                     noWrap: true,
                 }),

@@ -731,13 +731,18 @@ function createStatsBody(bundle) {
         const chartHead = ui.row({ w: "full", gap: 6, align: "center" }, [
             ui.text(T("stats.history").toUpperCase(), { size: 10, weight: 600, tracking: 0.5, color: "text-muted" }),
             ui.box({ grow: 1 }),
-            ui.segmented({
-                key: "stats-range",
-                label: T("stats.history"),
-                items: RANGES.map((range) => ({ id: range, icon: "clock", label: T(`stats.window${range}`) })),
-                value: frame.range,
-                onChange: view.Handler((event) => frame.handlers.setRange(event.value)),
-            }),
+            // Text buttons, not ui.segmented: the contract's segmented item is
+            // icon-only (icon required), and the legacy shows the window text.
+            ui.row({ gap: 4, align: "center" }, RANGES.map((range) =>
+                ui.button({
+                    key: `stats-range-${range}`,
+                    text: T(`stats.window${range}`),
+                    size: "small",
+                    variant: frame.range === range ? "neutral" : "ghost-muted",
+                    pressed: frame.range === range,
+                    onPress: view.Handler(() => frame.handlers.setRange(range)),
+                }),
+            )),
         ]);
 
         const rateW = Math.max(charts.RATE_MIN_WIDTH, Math.round(width));
@@ -954,18 +959,19 @@ function createStatsBody(bundle) {
                 }),
             );
         }
+        // Text buttons, not ui.segmented: the contract's segmented item is
+        // icon-only (icon required), and the legacy shows the request counts.
         headRight.push(
-            ui.segmented({
-                key: "stats-context-window",
-                label: T("stats.contextWindowSize"),
-                items: history.CONTEXT_WINDOW_SIZES.map((size) => ({
-                    id: String(size),
-                    icon: "bullet-list",
-                    label: String(size),
-                })),
-                value: String(frame.contextWindow),
-                onChange: view.Handler((event) => frame.handlers.setContextWindow(Number(event.value))),
-            }),
+            ui.row({ gap: 4, align: "center" }, history.CONTEXT_WINDOW_SIZES.map((size) =>
+                ui.button({
+                    key: `stats-context-window-${size}`,
+                    text: String(size),
+                    size: "small",
+                    variant: frame.contextWindow === size ? "neutral" : "ghost-muted",
+                    pressed: frame.contextWindow === size,
+                    onPress: view.Handler(() => frame.handlers.setContextWindow(size)),
+                }),
+            )),
         );
 
         const ctxW = Math.max(charts.CTX_MIN_WIDTH, Math.round(width));
