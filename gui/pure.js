@@ -972,14 +972,18 @@ var LiveRateTracker = class {
    * zero. The baseline resets on each step, so the prefill of a new step is
    * not measured against the previous step's chars.
    */
-  update(last, now) {
+  update(last, now, extraChars = 0) {
     const stepID = String(last.id);
     if (stepID !== this.prevStepID) {
       this.prevStepID = stepID;
       this.prevChars = void 0;
       this.prevNow = void 0;
     }
-    const chars = messageChars(last);
+    // extraChars carries reasoning text the message read does not expose yet:
+    // the message endpoint only publishes the reasoning part once the step
+    // ends, so the live rate would otherwise read zero through a whole
+    // reasoning phase. The caller adds the delta chars already seen.
+    const chars = messageChars(last) + extraChars;
     if (isToolWaiting(last)) {
       this.prevChars = chars;
       this.prevNow = now;

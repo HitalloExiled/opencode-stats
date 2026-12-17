@@ -42,12 +42,33 @@ function messagePath(sessionId) {
  * @param {{buffer: any, tracker: any, finalizedStep: string | undefined, turnKey: string | undefined}} state
  * @param {{running: boolean, turn: any, now: number}} input
  */
+/** Reasoning chars the message read already exposes (its reasoning parts). */
+function reasoningChars(message) {
+    let chars = 0;
+    for (const part of message.content) {
+        if (part.type === "reasoning") chars += part.text.length;
+    }
+    return chars;
+}
+
+/**
+ * Reasoning delta chars seen on the event bus but not in the message read yet.
+ * The read publishes the reasoning part only once the step ends, so through a
+ * reasoning phase the read shows none while the bus carries every delta.
+ */
+function liveReasoningExtra(state, message) {
+    if (!state.reasoning) return 0;
+    const seen = state.reasoning.get(String(message.id)) ?? 0;
+    return Math.max(0, seen - reasoningChars(message));
+}
+
 function sampleLiveState(state, input) {
     const turnKey = input.turn?.prompt?.id ?? "none";
     let turnChanged = false;
     if (turnKey !== state.turnKey) {
         state.turnKey = turnKey;
         state.finalizedStep = undefined;
+        if (state.reasoning) state.reasoning.clear();
         state.tracker.reset();
         turnChanged = true;
     }
@@ -55,7 +76,9 @@ function sampleLiveState(state, input) {
 
     const last = input.turn?.assistants?.[input.turn.assistants.length - 1];
     // No assistant step yet: nothing is streaming, so the sample is zero.
-    const rate = last ? state.tracker.update(last, input.now) : 0;
+    const rate = last
+        ? state.tracker.update(last, input.now, liveReasoningExtra(state, last))
+        : 0;
 
     const sample = {
         t: input.now,
@@ -77,6 +100,24 @@ function createLiveStore({ Sessions, Server, obs, sig }) {
     let armed = false;
     let suspended = false;
 
+    // The message read publishes the reasoning part only when the step ends, so
+    // a rate built from the read alone reads zero through a reasoning phase.
+    // The event bus carries `session.reasoning.delta` while it streams: keep a
+    // per-message char count per session and let the tracker add what the read
+    // misses. Sessions the window never tracked get no entry and sample as
+    // before; `server: "*"` keeps every connected server's deltas flowing.
+    Server.OnEvent("session.", { server: "*" }).Connect((event) => {
+        if (event.type !== "session.reasoning.delta") return;
+        const data = event.data;
+        const entry = data && data.assistantMessageID ? store.get(data.sessionID) : null;
+        if (!entry || !entry.state.reasoning) return;
+        const id = String(data.assistantMessageID);
+        entry.state.reasoning.set(
+            id,
+            (entry.state.reasoning.get(id) ?? 0) + String(data.delta ?? "").length,
+        );
+    });
+
     function entryFor(sessionId, serverId) {
         let entry = store.get(sessionId);
         if (!entry) {
@@ -88,6 +129,7 @@ function createLiveStore({ Sessions, Server, obs, sig }) {
                     tracker: new LiveRateTracker(),
                     finalizedStep: undefined,
                     turnKey: undefined,
+                    reasoning: new Map(),
                 },
             };
             store.set(sessionId, entry);
