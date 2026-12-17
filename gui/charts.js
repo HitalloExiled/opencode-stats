@@ -180,14 +180,13 @@ function rateModel({ sessionSamples, liveSamples, live, range, width, now }) {
     const merged = history.fillIdleGaps(
         [...sessionSamples, ...liveSamples].sort((a, b) => a.t - b.t || (a.kind === "step" ? 1 : -1)),
     );
-    // The legacy jumped its clock to the newest sample after a pause; the same
-    // guard keeps the window from lagging behind the activity.
+    // The window slides with real time; a newest sample ahead of the clock
+    // (data arriving after a pause) jumps it — the legacy's re-sync effect.
+    // After a turn ends the window keeps sliding until the last positive point
+    // leaves it (the 33 ms slide clock's hasPoint gate stops there), then the
+    // chart freezes on its final frame.
     const lastT = merged.length > 0 ? merged[merged.length - 1].t : undefined;
-    // Idle: anchor the window at the newest sample — the legacy re-synced its
-    // clock to the last sample after a pause and stopped rendering once the
-    // last positive point left the window. Freezing here keeps an idle chart
-    // on one frame instead of sliding every tick.
-    const t1 = Number.isFinite(lastT) && (lastT > now || !live) ? lastT : now;
+    const t1 = Number.isFinite(lastT) && lastT > now ? lastT : now;
     const t0 = t1 - (WINDOW_MINUTES[range] ?? 5) * 60_000;
 
     const visible = merged.filter(
@@ -980,7 +979,9 @@ function gaugeSurfaceNode(Images, args) {
     const unitTop = Math.round((86 - 10 * 0.72) * sc);
     return ui.box({ w, h, shrink: false }, [
         surface,
-        ui.box({ w: "full", align: "center", pin: { top: numTop } }, [
+        // Explicit width: "full" does not resolve on an out-of-flow node, and
+        // without a width the centered col collapses to the text.
+        ui.col({ w, align: "center", pin: { top: numTop } }, [
             ui.text(number, {
                 size: Math.max(12, Math.round(27 * sc)),
                 weight: 720,
@@ -989,7 +990,7 @@ function gaugeSurfaceNode(Images, args) {
                 noWrap: true,
             }),
         ]),
-        ui.box({ w: "full", align: "center", pin: { top: unitTop } }, [
+        ui.col({ w, align: "center", pin: { top: unitTop } }, [
             ui.text(args.unit.toUpperCase(), {
                 size: Math.max(7, Math.round(10 * sc)),
                 weight: 600,
@@ -1069,6 +1070,7 @@ module.exports = {
     chartImage,
     gaugeSurfaceNode,
     rateSurfaceNode,
+    WINDOW_MINUTES,
     RATE_MIN_WIDTH,
     CTX_MIN_WIDTH,
     COST_MIN_WIDTH,

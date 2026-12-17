@@ -10,7 +10,8 @@
 // Parity gaps vs the legacy panel (the contract has no DOM): the tool list's
 // follow-bottom button and the floating selection toolbar are gone (native
 // scrolling keeps the list usable); the rate chart's independent 33 ms clock
-// and the panel's 333 ms timer run at the redraw cadence; the gauge aria label
+// runs as a self-rearming loop gated on a visible positive point (the legacy
+// hasPoint), the panel's 333 ms cadence is the sampler; the gauge aria label
 // and the checkpoint tooltips do not survive the image pipeline; the document
 // visibility gate is replaced by the panel's `active` prop.
 
@@ -131,6 +132,7 @@ function createStatsBody(bundle) {
                 initialized: false,
                 prevActive: false,
                 prevBusy: false,
+                slideSeenAt: undefined,
                 prevEnabled: true,
                 lastCompactionId: undefined,
                 fullVersion: 0,
@@ -282,6 +284,58 @@ function createStatsBody(bundle) {
         });
     }
 
+    /* ---------- 30 fps slide clock ---------- */
+
+    // The legacy rate chart keeps its own 33 ms clock while some visible sample
+    // is positive (hasPoint), so the sliding window moves at 30 fps; it stops
+    // once the last positive point leaves the window and new data re-arms it.
+    // The port has no per-component reactivity, so a self-rearming loop mirrors
+    // the gate: while a stats tab is the visible instance and its session has a
+    // visible positive rate point it fires the shared redraw (the frame reads a
+    // fresh Date.now(), so the window slides); otherwise it stops firing and the
+    // chart freezes. The loop keeps polling — a cheap scan — so a new turn
+    // resumes the slide with no extra wiring.
+    const SLIDE_SECONDS = 0.033;
+
+    /**
+     * How long a stats render may be missing before the tab counts as gone
+     * (switched to the prompt tab, panel closed): the clock stops firing. The
+     * clock's own Fire re-renders every 33 ms, so a visible tab never expires.
+     */
+    const SLIDE_FRESH_MS = 500;
+
+    /** Any visible sample of the session with a positive value in the window. */
+    function hasPointInView(sessionId, t0, now) {
+        for (const sample of liveStore.samplesFor(sessionId)) {
+            if (sample.value > 0 && sample.t >= t0 && sample.t <= now) return true;
+        }
+        return false;
+    }
+
+    function anySliding() {
+        const now = Date.now();
+        const minutes = charts.WINDOW_MINUTES[settings.range()] ?? 5;
+        const t0 = now - minutes * 60_000;
+        for (const [sessionId, state] of states) {
+            if (state.slideSeenAt === undefined || now - state.slideSeenAt > SLIDE_FRESH_MS) continue;
+            if (hasPointInView(sessionId, t0, now)) return true;
+        }
+        return false;
+    }
+
+    let slideArmed = false;
+    function armSlide() {
+        if (slideArmed || task.signal.aborted) return;
+        slideArmed = true;
+        task.delay(SLIDE_SECONDS, () => {
+            slideArmed = false;
+            if (task.signal.aborted) return;
+            if (anySliding()) redraw.Fire();
+            armSlide();
+        });
+    }
+    armSlide();
+
     /* ---------- render ---------- */
 
     function render(view, props) {
@@ -297,6 +351,11 @@ function createStatsBody(bundle) {
         // Keep the sampler registered for this session: idempotent, and it
         // refreshes the server reference when the session moved servers.
         liveStore.track(sessionId, server);
+
+        // This render is the stats tab being the visible instance: refresh the
+        // timestamp the slide clock gates on (a tab gone from view stops the
+        // clock once the timestamp goes stale).
+        if (props.active && enabled) state.slideSeenAt = Date.now();
 
         /* ---------- resources ---------- */
 
