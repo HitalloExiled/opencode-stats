@@ -7,6 +7,14 @@
 // `--v2-*` tokens they resolve to (verified against the theme tokens, both
 // schemes). The `color-mix` blends are computed with a small RGB mix helper.
 //
+// The per-tick charts (gauge and rate history) instead rasterize into one
+// live `ui.surface` (`Images.CreateSurface` + `UpdateRgba`): a changed svg
+// allocates a new ImageId every tick, and a renderer that fades fresh ids in
+// blinks the chart once per tick (recordings showed exactly that). The
+// surface id is allocated once and updated in place; the axis texts are
+// pinned DOM nodes over it. Degradation: the raster is 1x — the contract
+// exposes no device-pixel ratio, so hidpi hosts upscale the frame slightly.
+//
 // Geometry is the legacy's, pixel for pixel (viewBox, margins, radii, stroke
 // widths). The ResizeObserver that made the legacy charts follow the card
 // width is gone — the caller passes the panel's width instead (accepted
@@ -78,13 +86,10 @@ const GAUGE_R = 60;
 const GAUGE_ARC = `M ${GAUGE_CX - GAUGE_R} ${GAUGE_CY} A ${GAUGE_R} ${GAUGE_R} 0 0 1 ${GAUGE_CX + GAUGE_R} ${GAUGE_CY}`;
 
 /**
- * The radial tok/s gauge: track, value arc, the session average tick and the
- * current value in the center. `fmt` formats the number; `unit` is the small
- * caption under it (uppercased like the legacy CSS); `aria` the accessible
- * label the image pipeline drops (kept for parity of the call sites).
+ * The gauge's ratios and end dot, shared by the SVG and the raster paths.
+ * `point(r)` is the position on the arc at ratio `r`, in viewBox units.
  */
-function gaugeSvg({ value, average, max, unit, aria, fmt, dark }) {
-    const p = palette(dark);
+function gaugeModel({ value, average, max }) {
     const ratio =
         value === undefined || !Number.isFinite(value) || max <= 0
             ? 0
@@ -93,18 +98,34 @@ function gaugeSvg({ value, average, max, unit, aria, fmt, dark }) {
         average === undefined || !Number.isFinite(average) || max <= 0
             ? undefined
             : Math.min(1, Math.max(0, average / max));
-
     const point = (ratioValue) => {
         const theta = Math.PI * (1 - ratioValue);
         return {
-            x: f2(GAUGE_CX + GAUGE_R * Math.cos(theta)),
-            y: f2(GAUGE_CY - GAUGE_R * Math.sin(theta)),
+            x: GAUGE_CX + GAUGE_R * Math.cos(theta),
+            y: GAUGE_CY - GAUGE_R * Math.sin(theta),
         };
     };
+    return {
+        ratio,
+        avgRatio,
+        point,
+        dot: value === undefined || !Number.isFinite(value) ? undefined : point(ratio),
+    };
+}
+
+/**
+ * The radial tok/s gauge: track, value arc, the session average tick and the
+ * current value in the center. `fmt` formats the number; `unit` is the small
+ * caption under it (uppercased like the legacy CSS); `aria` the accessible
+ * label the image pipeline drops (kept for parity of the call sites).
+ */
+function gaugeSvg({ value, average, max, unit, aria, fmt, dark }) {
+    const p = palette(dark);
+    const m = gaugeModel({ value, average, max });
 
     let avgTick = "";
-    if (avgRatio !== undefined) {
-        const theta = Math.PI * (1 - avgRatio);
+    if (m.avgRatio !== undefined) {
+        const theta = Math.PI * (1 - m.avgRatio);
         const inner = GAUGE_R - 9;
         const outer = GAUGE_R + 9;
         avgTick =
@@ -113,20 +134,16 @@ function gaugeSvg({ value, average, max, unit, aria, fmt, dark }) {
             `stroke="${p.muted}" stroke-width="1.4" stroke-linecap="round"/>`;
     }
 
-    const dot =
-        value === undefined || !Number.isFinite(value)
-            ? ""
-            : (() => {
-                const d = point(ratio);
-                return `<circle cx="${d.x}" cy="${d.y}" r="3.2" fill="${p.output}"/>`;
-            })();
+    const dot = m.dot
+        ? `<circle cx="${f2(m.dot.x)}" cy="${f2(m.dot.y)}" r="3.2" fill="${p.output}"/>`
+        : "";
 
     const number = value === undefined || !Number.isFinite(value) ? "—" : fmt.formatRate(value);
 
     return (
         `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 100" preserveAspectRatio="xMidYMid meet" role="img" aria-label="${aria}">` +
         `<path d="${GAUGE_ARC}" fill="none" stroke="${p.borderStrong}" stroke-width="11" stroke-linecap="round" pathLength="100"/>` +
-        `<path d="${GAUGE_ARC}" fill="none" stroke="${p.output}" stroke-width="11" stroke-linecap="round" pathLength="100" stroke-dasharray="${f2(ratio * 100)} 100"/>` +
+        `<path d="${GAUGE_ARC}" fill="none" stroke="${p.output}" stroke-width="11" stroke-linecap="round" pathLength="100" stroke-dasharray="${f2(m.ratio * 100)} 100"/>` +
         avgTick +
         dot +
         `<text x="${GAUGE_CX}" y="70" text-anchor="middle" font-family="${FONT}" font-size="27" font-weight="720" letter-spacing="-0.8" fill="${p.text}">${number}</text>` +
@@ -150,14 +167,13 @@ const RATE_MIN_WIDTH = RATE_LEFT + RATE_RIGHT + 24;
 const WINDOW_MINUTES = { "1m": 1, "3m": 3, "5m": 5 };
 
 /**
- * The tok/s line + area chart for a fixed sliding window (1m/3m/5m). Merges
- * the exact step points of the whole session with the live samples, fills the
- * idle gaps with a flat zero baseline and extends the line to the right edge
- * when the session is idle. `labels.avg` prefixes the average label; `fmt`
- * formats the axis and the clock.
+ * The rate chart's geometry, shared by the SVG and the raster paths: merged
+ * samples, the sliding window, the normalized points and the average line.
+ * Merges the exact step points of the whole session with the live samples,
+ * fills the idle gaps with a flat zero baseline and extends the line to the
+ * right edge when the session is idle.
  */
-function rateSvg({ sessionSamples, liveSamples, live, range, width, now, fmt, labels, dark }) {
-    const p = palette(dark);
+function rateModel({ sessionSamples, liveSamples, live, range, width, now }) {
     const w = Math.max(RATE_MIN_WIDTH, Math.round(width));
     const pw = Math.max(1, w - RATE_LEFT - RATE_RIGHT);
 
@@ -170,7 +186,7 @@ function rateSvg({ sessionSamples, liveSamples, live, range, width, now, fmt, la
     // Idle: anchor the window at the newest sample — the legacy re-synced its
     // clock to the last sample after a pause and stopped rendering once the
     // last positive point left the window. Freezing here keeps an idle chart
-    // on one svg string and one image id instead of sliding every tick.
+    // on one frame instead of sliding every tick.
     const t1 = Number.isFinite(lastT) && (lastT > now || !live) ? lastT : now;
     const t0 = t1 - (WINDOW_MINUTES[range] ?? 5) * 60_000;
 
@@ -192,16 +208,47 @@ function rateSvg({ sessionSamples, liveSamples, live, range, width, now, fmt, la
     }
 
     const windowFull = history.isWindowFull(visible, t0, t1);
-    const line = history.linePath(points, pw, RATE_PH);
-    const area = history.areaPath(points, pw, RATE_PH);
-    const indices = new Set(history.stepPointIndices(points));
-    const stepPoints = points.filter((_, index) => indices.has(index));
-    const lastPoint = points[points.length - 1];
-
     const averageY =
         average !== undefined && Number.isFinite(average) && scaleMax > 0
             ? RATE_TOP + RATE_PH * (1 - Math.min(1, Math.max(0, average / scaleMax)))
             : undefined;
+    const indices = new Set(history.stepPointIndices(points));
+    const stepPoints = points.filter((_, index) => indices.has(index));
+
+    return {
+        w,
+        pw,
+        points,
+        stepPoints,
+        windowFull,
+        averageY,
+        average,
+        scaleMax,
+        t0,
+        live,
+        lastPoint: points[points.length - 1],
+    };
+}
+
+/**
+ * The tok/s line + area chart for a fixed sliding window (1m/3m/5m).
+ * `labels.avg` prefixes the average label; `fmt` formats the axis and the
+ * clock.
+ */
+function rateSvg({ sessionSamples, liveSamples, live, range, width, now, fmt, labels, dark }) {
+    const p = palette(dark);
+    const { w, pw, points, stepPoints, windowFull, averageY, average, scaleMax, t0 } = rateModel({
+        sessionSamples,
+        liveSamples,
+        live,
+        range,
+        width,
+        now,
+    });
+
+    const line = history.linePath(points, pw, RATE_PH);
+    const area = history.areaPath(points, pw, RATE_PH);
+    const lastPoint = points[points.length - 1];
 
     let svg =
         `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${RATE_H}" preserveAspectRatio="none">`;
@@ -626,24 +673,19 @@ function costSvg(model, width, fmt, labels, dark) {
 const svgIdCache = new Map();
 const SVG_CACHE_MAX = 400;
 
-/** Chart slot -> { top, under }: the frame stack that hides the loading gap. */
-const chartSlots = new Map();
-
 /**
  * Turn an SVG string into a `ui.image` node. Returns null when the host
  * refuses the SVG, so the caller can show its own fallback.
  *
- * The host draws nothing while a freshly allocated image loads, and a changed
- * svg allocates a new id every tick: on a slower renderer the chart blinks
- * blank once per tick (a recording showed a 1-2 frame void every 333 ms). The
- * previous frame stays underneath as an out-of-flow underlay — a loaded id
- * renders immediately — so the loading gap shows the last drawn chart instead
- * of an empty box.
+ * Only for charts that change per step (context, cost, composition bar): a
+ * per-tick redraw allocates a new id every tick and hosts that fade fresh ids
+ * in blink — those charts go through `surfaceNode` instead. Stacking the
+ * previous frame under the current one (an underlay box) was tried to hide
+ * the loading gap, but a renderer that fades both renders them together: the
+ * chart appeared doubled.
  * @param {any} Images the Images service (`ctx.GetService("Images")`)
- * @param {string|undefined} slot stable chart identity for the underlay stack;
- *   omit it to get the plain single-image node
  */
-function chartImage(Images, svg, w, h, fallback, slot) {
+function chartImage(Images, svg, w, h, fallback) {
     let image = svgIdCache.get(svg);
     if (image === undefined) {
         image = Images.FromSvg(svg);
@@ -656,30 +698,376 @@ function chartImage(Images, svg, w, h, fallback, slot) {
         }
         svgIdCache.set(svg, image);
     }
-    const top = ui.image({ image, w, h }, fallback);
-    if (slot === undefined) return top;
-    const key = String(slot);
-    const state = chartSlots.get(key);
-    const under = !state ? undefined : state.top !== image ? state.top : state.under;
-    chartSlots.set(key, { top: image, under });
-    if (!under) return top;
+    return ui.image({ image, w, h }, fallback);
+}
+
+/* ---------- live raster (surface) helpers ---------- */
+
+/** "#rrggbb" -> [r, g, b]. */
+function hexRgb(hex) {
+    const n = parseInt(hex.slice(1), 16);
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+
+/** Source-over one pixel; `a` is 0..1 coverage. Out-of-bounds is dropped. */
+function putPx(buf, w, h, x, y, rgb, a) {
+    if (a <= 0 || x < 0 || y < 0 || x >= w || y >= h) return;
+    const i = (y * w + x) * 4;
+    const da = buf[i + 3] / 255;
+    const oa = a + da * (1 - a);
+    if (oa <= 0) return;
+    const inv = 1 - a;
+    buf[i] = Math.round((rgb[0] * a + buf[i] * da * inv) / oa);
+    buf[i + 1] = Math.round((rgb[1] * a + buf[i + 1] * da * inv) / oa);
+    buf[i + 2] = Math.round((rgb[2] * a + buf[i + 2] * da * inv) / oa);
+    buf[i + 3] = Math.round(oa * 255);
+}
+
+/** Antialiased filled disc of radius `r` at (cx, cy). */
+function disc(buf, w, h, cx, cy, r, rgb, a) {
+    const x0 = Math.max(0, Math.floor(cx - r - 1));
+    const x1 = Math.min(w - 1, Math.ceil(cx + r + 1));
+    const y0 = Math.max(0, Math.floor(cy - r - 1));
+    const y1 = Math.min(h - 1, Math.ceil(cy + r + 1));
+    for (let y = y0; y <= y1; y++) {
+        for (let x = x0; x <= x1; x++) {
+            const d = Math.hypot(x + 0.5 - cx, y + 0.5 - cy);
+            const c = Math.min(1, Math.max(0, r - d + 0.5));
+            if (c > 0) putPx(buf, w, h, x, y, rgb, a * c);
+        }
+    }
+}
+
+/**
+ * Antialiased thick segment from (x0, y0) to (x1, y1); `dash` is an
+ * [on, off] px pattern along the segment like SVG's stroke-dasharray.
+ */
+function segment(buf, w, h, x0, y0, x1, y1, width, rgb, a, dash) {
+    const dx = x1 - x0;
+    const dy = y1 - y0;
+    const len2 = dx * dx + dy * dy;
+    const len = Math.sqrt(len2);
+    const hw = width / 2;
+    const pad = hw + 1;
+    const bx0 = Math.max(0, Math.floor(Math.min(x0, x1) - pad));
+    const bx1 = Math.min(w - 1, Math.ceil(Math.max(x0, x1) + pad));
+    const by0 = Math.max(0, Math.floor(Math.min(y0, y1) - pad));
+    const by1 = Math.min(h - 1, Math.ceil(Math.max(y0, y1) + pad));
+    const period = dash ? dash[0] + dash[1] : 0;
+    for (let y = by0; y <= by1; y++) {
+        for (let x = bx0; x <= bx1; x++) {
+            const t = len2 > 0 ? Math.min(1, Math.max(0, ((x + 0.5 - x0) * dx + (y + 0.5 - y0) * dy) / len2)) : 0;
+            const d = Math.hypot(x + 0.5 - (x0 + t * dx), y + 0.5 - (y0 + t * dy));
+            let c = Math.min(1, Math.max(0, hw - d + 0.5));
+            if (c > 0 && dash) {
+                if ((t * len) % period > dash[0]) c = 0;
+            }
+            if (c > 0) putPx(buf, w, h, x, y, rgb, a * c);
+        }
+    }
+}
+
+/** Polyline with round joins and caps: discs on the vertices, thick segments between. */
+function polyline(buf, w, h, pts, width, rgb, a) {
+    if (pts.length === 0) return;
+    const hw = width / 2;
+    for (const [x, y] of pts) disc(buf, w, h, x, y, hw, rgb, a);
+    for (let i = 1; i < pts.length; i++) {
+        segment(buf, w, h, pts[i - 1][0], pts[i - 1][1], pts[i][0], pts[i][1], width, rgb, a);
+    }
+}
+
+/**
+ * Antialiased annulus sector: pixels whose radius is within `width`/2 of `r`
+ * and whose angle (math coords, y up) is inside [th0, th1]. The caller adds
+ * round-cap discs at the ends for `stroke-linecap="round"` parity.
+ */
+function arcBand(buf, w, h, cx, cy, r, width, th0, th1, rgb, a) {
+    const hw = width / 2;
+    const lo = Math.min(th0, th1);
+    const hi = Math.max(th0, th1);
+    const R0 = Math.max(0, r - hw - 1);
+    const R1 = r + hw + 1;
+    const x0 = Math.max(0, Math.floor(cx - R1));
+    const x1 = Math.min(w - 1, Math.ceil(cx + R1));
+    const y0 = Math.max(0, Math.floor(cy - R1));
+    const y1 = Math.min(h - 1, Math.ceil(cy + R1));
+    for (let y = y0; y <= y1; y++) {
+        for (let x = x0; x <= x1; x++) {
+            const dx = x + 0.5 - cx;
+            const dy = cy - (y + 0.5);
+            const d = Math.hypot(dx, dy);
+            if (d < R0 || d > R1) continue;
+            const th = Math.atan2(dy, dx);
+            if (th < 0 || th < lo || th > hi) continue;
+            const c = Math.min(1, Math.max(0, hw - Math.abs(d - r) + 0.5));
+            if (c > 0) putPx(buf, w, h, x, y, rgb, a * c);
+        }
+    }
+}
+
+/** Raster the gauge's arcs, average tick and dot; the texts stay DOM. */
+function gaugeRaster(buf, w, h, m, dark) {
+    const p = palette(dark);
+    // GAUGE_W/GAUGE_H keep the 160x100 viewBox ratio, so one scale factor fits.
+    const sc = w / 160;
+    const CX = GAUGE_CX * sc;
+    const CY = GAUGE_CY * sc;
+    const R = GAUGE_R * sc;
+    const sw = 11 * sc;
+    const track = hexRgb(p.borderStrong);
+    const output = hexRgb(p.output);
+
+    // Track: the full semicircle, round-capped like the legacy stroke.
+    arcBand(buf, w, h, CX, CY, R, sw, 0, Math.PI, track, 1);
+    disc(buf, w, h, CX - R, CY, sw / 2, track, 1);
+    disc(buf, w, h, CX + R, CY, sw / 2, track, 1);
+
+    // Value arc from the 0 end (theta = PI) to theta = PI * (1 - ratio).
+    if (m.ratio > 0) {
+        const thEnd = Math.PI * (1 - m.ratio);
+        arcBand(buf, w, h, CX, CY, R, sw, thEnd, Math.PI, output, 1);
+        for (const th of [Math.PI, thEnd]) {
+            disc(buf, w, h, CX + R * Math.cos(th), CY - R * Math.sin(th), sw / 2, output, 1);
+        }
+    }
+
+    // Average tick: a short radial line across the band, round-capped.
+    if (m.avgRatio !== undefined) {
+        const th = Math.PI * (1 - m.avgRatio);
+        const muted = hexRgb(p.muted);
+        const tw = 1.4 * sc;
+        const cos = Math.cos(th);
+        const sin = Math.sin(th);
+        const x0 = CX + (R - 9 * sc) * cos;
+        const y0 = CY - (R - 9 * sc) * sin;
+        const x1 = CX + (R + 9 * sc) * cos;
+        const y1 = CY - (R + 9 * sc) * sin;
+        segment(buf, w, h, x0, y0, x1, y1, tw, muted, 1);
+        disc(buf, w, h, x0, y0, tw / 2, muted, 1);
+        disc(buf, w, h, x1, y1, tw / 2, muted, 1);
+    }
+
+    // The current-value dot on the arc.
+    if (m.dot) disc(buf, w, h, m.dot.x * sc, m.dot.y * sc, 3.2 * sc, output, 1);
+}
+
+/** Raster the rate chart's plot: grid, average line, area, line and dots. */
+function rateRaster(buf, w, h, g, dark) {
+    const p = palette(dark);
+    const grid = hexRgb(p.borderMuted);
+    const muted = hexRgb(p.muted);
+    const output = hexRgb(p.output);
+    const card = hexRgb(p.card);
+    const x0 = RATE_LEFT;
+    const x1 = w - RATE_RIGHT;
+
+    // Grid at the top and bottom of the plot, dashed 2/4.
+    for (const ratio of [0, 1]) {
+        const y = RATE_TOP + RATE_PH * (1 - ratio);
+        segment(buf, w, h, x0, y, x1, y, 1, grid, 1, [2, 4]);
+    }
+    if (g.averageY !== undefined) {
+        segment(buf, w, h, x0, g.averageY, x1, g.averageY, 1, muted, 1, [3, 4]);
+    }
+
+    const { points, stepPoints, windowFull } = g;
+    if (points.length === 0) return;
+    const px = (point) => x0 + point.x * g.pw;
+    const py = (point) => RATE_TOP + (1 - point.y) * RATE_PH;
+
+    // Area under the curve (only when the window is full), 12% like the SVG.
+    if (windowFull) {
+        const bottom = RATE_TOP + RATE_PH;
+        let i = 0;
+        for (let x = x0; x < x0 + g.pw; x++) {
+            const u = (x - x0) / g.pw;
+            while (i < points.length - 2 && points[i + 1].x < u) i++;
+            const a = points[i];
+            const b = points[i + 1] ?? a;
+            const span = b.x - a.x;
+            const t = span > 0 ? Math.min(1, Math.max(0, (u - a.x) / span)) : 0;
+            const yTop = RATE_TOP + (1 - (a.y + (b.y - a.y) * t)) * RATE_PH;
+            for (let y = Math.max(RATE_TOP, Math.ceil(yTop)); y < bottom; y++) {
+                putPx(buf, w, h, x, y, output, 0.12);
+            }
+        }
+    }
+
+    polyline(buf, w, h, points.map((point) => [px(point), py(point)]), 1.8, output, 1);
+
+    // Step dots with the card-colored ring.
+    for (const point of stepPoints) {
+        disc(buf, w, h, px(point), py(point), 2.6, card, 1);
+        disc(buf, w, h, px(point), py(point), 2.1, output, 1);
+    }
+    if (g.live && g.lastPoint) {
+        disc(buf, w, h, px(g.lastPoint), py(g.lastPoint), 2.6, output, 1);
+    }
+}
+
+/**
+ * Live surface slots: key -> { id, w, h, buf, last }. One surface per chart.
+ */
+const surfaceSlots = new Map();
+
+/**
+ * A `ui.surface` node fed by `Images.UpdateRgba` — the contract's live
+ * streaming path. The surface id is allocated once and updated in place, so a
+ * per-tick redraw never allocates a new ImageId and a renderer that fades
+ * fresh ids in never fires. The raster is rebuilt each call and uploaded only
+ * when it changed (an idle chart uploads nothing). Returns null when the host
+ * refuses the surface, so the caller can fall back to the SVG image.
+ */
+function surfaceNode(Images, slot, w, h, raster) {
+    w = Math.max(1, Math.round(w));
+    h = Math.max(1, Math.round(h));
+    let st = surfaceSlots.get(slot);
+    if (st && (st.w !== w || st.h !== h)) {
+        try {
+            Images.Release(st.id);
+        } catch {
+            /* the host already dropped it */
+        }
+        surfaceSlots.delete(slot);
+        st = undefined;
+    }
+    if (!st) {
+        const id = Images.CreateSurface(w, h);
+        if (!id) return null;
+        st = { id, w, h, buf: new Uint8Array(w * h * 4), last: null };
+        surfaceSlots.set(slot, st);
+    }
+    st.buf.fill(0);
+    raster(st.buf, w, h);
+    let changed = st.last === null || st.last.length !== st.buf.length;
+    if (!changed) {
+        for (let i = 0; i < st.buf.length; i++) {
+            if (st.buf[i] !== st.last[i]) {
+                changed = true;
+                break;
+            }
+        }
+    }
+    if (changed) {
+        Images.UpdateRgba(st.id, st.buf, w, h);
+        const swap = st.last;
+        st.last = st.buf;
+        st.buf = swap;
+    }
+    return ui.surface({ image: st.id, w, h, fit: "fill" }, null);
+}
+
+/**
+ * The gauge as a live surface: arcs, average tick and dot rasterized per tick
+ * into one surface id (no per-tick id churn), the number and the unit pinned
+ * as DOM texts over it — the SVG baselines (y=70, y=86) map to DOM tops one
+ * ascent above. Returns null when the host refuses the surface.
+ */
+function gaugeSurfaceNode(Images, args) {
+    const m = gaugeModel({ value: args.value, average: args.average, max: args.max });
+    const w = args.w;
+    const h = args.h;
+    const surface = surfaceNode(Images, "stats-gauge", w, h, (buf, bw, bh) =>
+        gaugeRaster(buf, bw, bh, m, args.dark),
+    );
+    if (!surface) return null;
+    const sc = w / 160;
+    const number =
+        args.value === undefined || !Number.isFinite(args.value) ? "—" : args.fmt.formatRate(args.value);
+    const numTop = Math.round((70 - 27 * 0.72) * sc);
+    const unitTop = Math.round((86 - 10 * 0.72) * sc);
     return ui.box({ w, h, shrink: false }, [
-        ui.image({ image: under, w: "full", h: "full", pin: { left: 0, top: 0 } }, null),
-        top,
+        surface,
+        ui.box({ w: "full", align: "center", pin: { top: numTop } }, [
+            ui.text(number, {
+                size: Math.max(12, Math.round(27 * sc)),
+                weight: 720,
+                tracking: -0.6,
+                color: "text-base",
+                noWrap: true,
+            }),
+        ]),
+        ui.box({ w: "full", align: "center", pin: { top: unitTop } }, [
+            ui.text(args.unit.toUpperCase(), {
+                size: Math.max(7, Math.round(10 * sc)),
+                weight: 600,
+                tracking: 0.5,
+                color: "text-faint",
+                noWrap: true,
+            }),
+        ]),
     ]);
+}
+
+/**
+ * The rate chart as a live surface: grid, average line, area, line and dots
+ * rasterized per tick into one surface id; the axis labels are pinned DOM
+ * texts over it (the surface holds no text). Returns null when the host
+ * refuses the surface.
+ */
+function rateSurfaceNode(Images, args) {
+    const g = rateModel(args);
+    const w = g.w;
+    const h = RATE_H;
+    const surface = surfaceNode(Images, "stats-rate", w, h, (buf, bw, bh) =>
+        rateRaster(buf, bw, bh, g, args.dark),
+    );
+    if (!surface) return null;
+    const yRight = w - (RATE_LEFT - 4);
+    const labels = [
+        // Y labels, right-aligned in the gutter on the two grid lines.
+        ui.text(args.fmt.formatRate(g.scaleMax), {
+            size: 8,
+            color: "text-faint",
+            noWrap: true,
+            pin: { right: yRight, top: RATE_TOP - 3 },
+        }),
+        ui.text(args.fmt.formatRate(0, 0), {
+            size: 8,
+            color: "text-faint",
+            noWrap: true,
+            pin: { right: yRight, top: RATE_TOP + RATE_PH - 3 },
+        }),
+        // Window-start clock, bottom-left.
+        ui.text(args.fmt.formatClock(g.t0), {
+            size: 8,
+            color: "text-faint",
+            noWrap: true,
+            pin: { left: RATE_LEFT, top: RATE_H - 10 },
+        }),
+    ];
+    // Average label, top-right inside the plot.
+    if (g.averageY !== undefined && g.average !== undefined) {
+        labels.push(
+            ui.text(`${args.labels.avg} ${args.fmt.formatRate(g.average)}`, {
+                size: 8,
+                color: "text-muted",
+                noWrap: true,
+                pin: { right: RATE_RIGHT, top: Math.max(RATE_TOP + 2, g.averageY - 9) },
+            }),
+        );
+    }
+    return ui.box({ w, h, shrink: false }, [surface, ...labels]);
 }
 
 module.exports = {
     palette,
     mix,
     costBlends,
+    gaugeModel,
     gaugeSvg,
+    gaugeRaster,
+    rateModel,
     rateSvg,
+    rateRaster,
     contextSvg,
     contextBarSvg,
     buildCostModel,
     costSvg,
     chartImage,
+    gaugeSurfaceNode,
+    rateSurfaceNode,
     RATE_MIN_WIDTH,
     CTX_MIN_WIDTH,
     COST_MIN_WIDTH,

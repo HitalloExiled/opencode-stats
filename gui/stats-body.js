@@ -684,7 +684,7 @@ function createStatsBody(bundle) {
     /* ---------- rate card ---------- */
 
     function rateCard(view, frame, width) {
-        const gaugeSvg = charts.gaugeSvg({
+        const gaugeArgs = {
             value: frame.currentRate,
             average: frame.averageRate,
             max: frame.gaugeMax,
@@ -692,7 +692,7 @@ function createStatsBody(bundle) {
             aria: `${T("stats.rate")}: ${fmt.formatRate(frame.currentRate)}, ${T("stats.avg")}: ${fmt.formatRate(frame.averageRate)}, ${T("stats.max")}: ${fmt.formatRate(frame.gaugeMax, 0)}`,
             fmt,
             dark: frame.dark,
-        });
+        };
 
         const meta = [
             ui.text(frame.modelLabel, { size: 11, weight: 650, color: "text-muted", noWrap: true, label: frame.modelLabel }),
@@ -724,7 +724,8 @@ function createStatsBody(bundle) {
         );
 
         const hero = ui.row({ w: "full", gap: 8, align: "center" }, [
-            ui.box({ w: GAUGE_W, shrink: false }, [charts.chartImage(Images, gaugeSvg, GAUGE_W, GAUGE_H, null, "stats-gauge")]),
+            charts.gaugeSurfaceNode(Images, { ...gaugeArgs, w: GAUGE_W, h: GAUGE_H }) ??
+                charts.chartImage(Images, charts.gaugeSvg(gaugeArgs), GAUGE_W, GAUGE_H, null),
             ui.col({ grow: 1, gap: 2, align: "start" }, meta),
         ]);
 
@@ -746,7 +747,7 @@ function createStatsBody(bundle) {
         ]);
 
         const rateW = Math.max(charts.RATE_MIN_WIDTH, Math.round(width));
-        const rateSvg = charts.rateSvg({
+        const rateArgs = {
             sessionSamples: frame.sessionSamples,
             liveSamples: frame.liveSamples,
             live: frame.running,
@@ -756,7 +757,7 @@ function createStatsBody(bundle) {
             fmt,
             labels: { avg: T("stats.avg") },
             dark: frame.dark,
-        });
+        };
 
         return card([
             cardHead(T("stats.rateCard"), null, [
@@ -766,7 +767,11 @@ function createStatsBody(bundle) {
                 }),
             ]),
             hero,
-            ui.col({ w: "full", gap: 6 }, [chartHead, charts.chartImage(Images, rateSvg, rateW, RATE_H, null, "stats-rate")]),
+            ui.col({ w: "full", gap: 6 }, [
+                chartHead,
+                charts.rateSurfaceNode(Images, rateArgs) ??
+                    charts.chartImage(Images, charts.rateSvg(rateArgs), rateW, RATE_H, null),
+            ]),
         ]);
     }
 
@@ -989,7 +994,7 @@ function createStatsBody(bundle) {
             dark: frame.dark,
         });
 
-        const children = [cardHead(T("stats.contextCard"), null, headRight), charts.chartImage(Images, ctxSvg, ctxW, CONTEXT_H, null, "stats-context")];
+        const children = [cardHead(T("stats.contextCard"), null, headRight), charts.chartImage(Images, ctxSvg, ctxW, CONTEXT_H, null)];
 
         if (frame.tokenParts.hasRequest) {
             children.push(contextBlock(view, frame));
@@ -1048,7 +1053,7 @@ function createStatsBody(bundle) {
 
         const blockChildren = [
             ui.row({ w: "full", gap: 5, align: "end" }, headChildren),
-            charts.chartImage(Images, barSvg, barW, CONTEXT_BAR_H, null, "stats-ctxbar"),
+            charts.chartImage(Images, barSvg, barW, CONTEXT_BAR_H, null),
             ui.row({ w: "full", gap: 8, wrap: true }, legend),
         ];
 
@@ -1206,7 +1211,7 @@ function createStatsBody(bundle) {
 
         return ui.col({ w: "full", gap: 6 }, [
             kpi,
-            charts.chartImage(Images, costSvg, costW, COST_H, null, "stats-cost"),
+            charts.chartImage(Images, costSvg, costW, COST_H, null),
             footer,
             ui.text(T("stats.costNote"), { size: 10, color: "text-faint", wrap: true }),
         ]);
