@@ -951,9 +951,10 @@ function surfaceNode(Images, slot, w, h, raster) {
     }
     if (changed) {
         Images.UpdateRgba(st.id, st.buf, w, h);
-        const swap = st.last;
+        const old = st.last;
         st.last = st.buf;
-        st.buf = swap;
+        // The swapped-in buffer must exist: `last` is null on the first frame.
+        st.buf = old ?? new Uint8Array(w * h * 4);
     }
     return ui.surface({ image: st.id, w, h, fit: "fill" }, null);
 }
