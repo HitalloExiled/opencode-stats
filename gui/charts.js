@@ -167,7 +167,11 @@ function rateSvg({ sessionSamples, liveSamples, live, range, width, now, fmt, la
     // The legacy jumped its clock to the newest sample after a pause; the same
     // guard keeps the window from lagging behind the activity.
     const lastT = merged.length > 0 ? merged[merged.length - 1].t : undefined;
-    const t1 = Number.isFinite(lastT) && lastT > now ? lastT : now;
+    // Idle: anchor the window at the newest sample — the legacy re-synced its
+    // clock to the last sample after a pause and stopped rendering once the
+    // last positive point left the window. Freezing here keeps an idle chart
+    // on one svg string and one image id instead of sliding every tick.
+    const t1 = Number.isFinite(lastT) && (lastT > now || !live) ? lastT : now;
     const t0 = t1 - (WINDOW_MINUTES[range] ?? 5) * 60_000;
 
     const visible = merged.filter(
@@ -615,14 +619,54 @@ function costSvg(model, width, fmt, labels, dark) {
 }
 
 /**
+ * Image ids by svg string: an unchanged chart keeps one id across redraws
+ * instead of allocating a new one every tick. Bounded; the oldest entry is
+ * dropped first (ids already drawn stay valid, nothing is released).
+ */
+const svgIdCache = new Map();
+const SVG_CACHE_MAX = 400;
+
+/** Chart slot -> { top, under }: the frame stack that hides the loading gap. */
+const chartSlots = new Map();
+
+/**
  * Turn an SVG string into a `ui.image` node. Returns null when the host
  * refuses the SVG, so the caller can show its own fallback.
+ *
+ * The host draws nothing while a freshly allocated image loads, and a changed
+ * svg allocates a new id every tick: on a slower renderer the chart blinks
+ * blank once per tick (a recording showed a 1-2 frame void every 333 ms). The
+ * previous frame stays underneath as an out-of-flow underlay — a loaded id
+ * renders immediately — so the loading gap shows the last drawn chart instead
+ * of an empty box.
  * @param {any} Images the Images service (`ctx.GetService("Images")`)
+ * @param {string|undefined} slot stable chart identity for the underlay stack;
+ *   omit it to get the plain single-image node
  */
-function chartImage(Images, svg, w, h, fallback) {
-    const image = Images.FromSvg(svg);
-    if (!image) return null;
-    return ui.image({ image, w, h }, fallback);
+function chartImage(Images, svg, w, h, fallback, slot) {
+    let image = svgIdCache.get(svg);
+    if (image === undefined) {
+        image = Images.FromSvg(svg);
+        if (!image) return null;
+        if (svgIdCache.size >= SVG_CACHE_MAX) {
+            for (const oldest of svgIdCache.keys()) {
+                svgIdCache.delete(oldest);
+                break;
+            }
+        }
+        svgIdCache.set(svg, image);
+    }
+    const top = ui.image({ image, w, h }, fallback);
+    if (slot === undefined) return top;
+    const key = String(slot);
+    const state = chartSlots.get(key);
+    const under = !state ? undefined : state.top !== image ? state.top : state.under;
+    chartSlots.set(key, { top: image, under });
+    if (!under) return top;
+    return ui.box({ w, h, shrink: false }, [
+        ui.image({ image: under, w: "full", h: "full", pin: { left: 0, top: 0 } }, null),
+        top,
+    ]);
 }
 
 module.exports = {

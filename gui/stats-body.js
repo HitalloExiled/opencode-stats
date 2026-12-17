@@ -724,7 +724,7 @@ function createStatsBody(bundle) {
         );
 
         const hero = ui.row({ w: "full", gap: 8, align: "center" }, [
-            ui.box({ w: GAUGE_W, shrink: false }, [charts.chartImage(Images, gaugeSvg, GAUGE_W, GAUGE_H, null)]),
+            ui.box({ w: GAUGE_W, shrink: false }, [charts.chartImage(Images, gaugeSvg, GAUGE_W, GAUGE_H, null, "stats-gauge")]),
             ui.col({ grow: 1, gap: 2, align: "start" }, meta),
         ]);
 
@@ -766,7 +766,7 @@ function createStatsBody(bundle) {
                 }),
             ]),
             hero,
-            ui.col({ w: "full", gap: 6 }, [chartHead, charts.chartImage(Images, rateSvg, rateW, RATE_H, null)]),
+            ui.col({ w: "full", gap: 6 }, [chartHead, charts.chartImage(Images, rateSvg, rateW, RATE_H, null, "stats-rate")]),
         ]);
     }
 
@@ -989,7 +989,7 @@ function createStatsBody(bundle) {
             dark: frame.dark,
         });
 
-        const children = [cardHead(T("stats.contextCard"), null, headRight), charts.chartImage(Images, ctxSvg, ctxW, CONTEXT_H, null)];
+        const children = [cardHead(T("stats.contextCard"), null, headRight), charts.chartImage(Images, ctxSvg, ctxW, CONTEXT_H, null, "stats-context")];
 
         if (frame.tokenParts.hasRequest) {
             children.push(contextBlock(view, frame));
@@ -1048,7 +1048,7 @@ function createStatsBody(bundle) {
 
         const blockChildren = [
             ui.row({ w: "full", gap: 5, align: "end" }, headChildren),
-            charts.chartImage(Images, barSvg, barW, CONTEXT_BAR_H, null),
+            charts.chartImage(Images, barSvg, barW, CONTEXT_BAR_H, null, "stats-ctxbar"),
             ui.row({ w: "full", gap: 8, wrap: true }, legend),
         ];
 
@@ -1206,7 +1206,7 @@ function createStatsBody(bundle) {
 
         return ui.col({ w: "full", gap: 6 }, [
             kpi,
-            charts.chartImage(Images, costSvg, costW, COST_H, null),
+            charts.chartImage(Images, costSvg, costW, COST_H, null, "stats-cost"),
             footer,
             ui.text(T("stats.costNote"), { size: 10, color: "text-faint", wrap: true }),
         ]);
