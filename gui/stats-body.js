@@ -857,13 +857,8 @@ function createStatsBody(bundle) {
             hero,
             ui.col({ w: "full", gap: 6 }, [
                 chartHead,
-                // EXPERIMENT (Rafael, 2026-12-18): CPU rasterization off — the
-                // rate chart takes the SVG path instead. The slide clock finds
-                // no surface slot, so the chart updates at the sampler's cadence
-                // (3 Hz) with a fresh ImageId per update. Revert this hunk to
-                // bring the in-place surface path back.
-                // charts.rateSurfaceNode(Images, rateArgs) ??
-                charts.chartImage(Images, charts.rateSvg(rateArgs), rateW, RATE_H, null),
+                charts.rateSurfaceNode(Images, rateArgs) ??
+                    charts.chartImage(Images, charts.rateSvg(rateArgs), rateW, RATE_H, null),
             ]),
         ]);
     }
