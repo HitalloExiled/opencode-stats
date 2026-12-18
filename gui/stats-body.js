@@ -946,14 +946,17 @@ function createStatsBody(bundle) {
                           },
                           [
                               ui.box({ w: 6, h: 6, radius: 3, fill: dotColor, shrink: false }),
-                              ui.text(call.name, { size: 10, mono: true, color: "text-base", noWrap: true }),
+                              // Long rows truncate instead of bursting the panel width
+                              // (legacy parity); the row help keeps call.full.
+                              ui.text(call.name, { size: 10, mono: true, color: "text-base", truncate: true, shrink: true }),
                               call.detail
-                                  ? ui.text(call.detail, { size: 10, mono: true, color: "text-faint", noWrap: true })
-                                  : null,
-                              ui.box({ grow: 1 }),
+                                  ? ui.text(call.detail, { size: 10, mono: true, color: "text-faint", truncate: true, grow: 1, pr: 6 })
+                                  : ui.box({ grow: 1 }),
+                              // The duration column keeps a margin from the row edge
+                              // so the truncated end never crowds it (Rafael, 2026-12-18).
                               ui.text(
                                   duration !== undefined ? fmt.formatDuration(duration) : T("tool.running"),
-                                  { size: 10, tabular: true, color: durationColor, noWrap: true },
+                                  { size: 10, tabular: true, color: durationColor, noWrap: true, shrink: false, pr: 4 },
                               ),
                           ],
                       );
