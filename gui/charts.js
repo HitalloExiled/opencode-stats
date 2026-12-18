@@ -905,20 +905,92 @@ function rateRaster(buf, w, h, g, dark) {
     }
 }
 
+/** Grid + average line: static under a horizontal scroll (fixed plot coords),
+ * so a scrolled tick redraws them full width after shifting — the dash phase
+ * must not drift with the curve. */
+function rateStatic(buf, w, h, g, dark) {
+    const p = palette(dark);
+    const grid = hexRgb(p.borderMuted);
+    const muted = hexRgb(p.muted);
+    const x0 = RATE_LEFT;
+    const x1 = w - RATE_RIGHT;
+    for (const ratio of [0, 1]) {
+        const y = RATE_TOP + RATE_PH * (1 - ratio);
+        segment(buf, w, h, x0, y, x1, y, 1, grid, 1, [2, 4]);
+    }
+    if (g.averageY !== undefined) {
+        segment(buf, w, h, x0, g.averageY, x1, g.averageY, 1, muted, 1, [3, 4]);
+    }
+}
+
+/** One plot column of the area fill (window-full only), 12% like the SVG. */
+function rateAreaColumn(buf, w, h, x, g, output) {
+    const bottom = RATE_TOP + RATE_PH;
+    const u = (x - RATE_LEFT) / g.pw;
+    let i = 0;
+    while (i < g.points.length - 2 && g.points[i + 1].x < u) i++;
+    const a = g.points[i];
+    const b = g.points[i + 1] ?? a;
+    const span = b.x - a.x;
+    const t = span > 0 ? Math.min(1, Math.max(0, (u - a.x) / span)) : 0;
+    const yTop = RATE_TOP + (1 - (a.y + (b.y - a.y) * t)) * RATE_PH;
+    for (let y = Math.max(RATE_TOP, Math.ceil(yTop)); y < bottom; y++) {
+        putPx(buf, w, h, x, y, output, 0.12);
+    }
+}
+
+/** The columns a scroll uncovered: area, line and dots for them only. The
+ * polyline keeps one point before the strip so the entering segment is drawn. */
+function rateStrip(buf, w, h, g, dark, xStart, xEnd) {
+    const p = palette(dark);
+    const output = hexRgb(p.output);
+    const card = hexRgb(p.card);
+    const { points, stepPoints, windowFull } = g;
+    if (windowFull && points.length > 1) {
+        const lo = Math.max(xStart, RATE_LEFT);
+        const hi = Math.min(xEnd, RATE_LEFT + g.pw);
+        for (let x = lo; x < hi; x++) rateAreaColumn(buf, w, h, x, g, output);
+    }
+    const px = (point) => RATE_LEFT + point.x * g.pw;
+    const py = (point) => RATE_TOP + (1 - point.y) * RATE_PH;
+    let start = 0;
+    while (start < points.length && px(points[start]) < xStart - 4) start++;
+    let end = start;
+    while (end < points.length && px(points[end]) <= xEnd + 4) end++;
+    if (end - start > 1) {
+        polyline(buf, w, h, points.slice(start, end).map((point) => [px(point), py(point)]), 1.8, output, 1);
+    }
+    for (const point of stepPoints) {
+        const x = px(point);
+        if (x < xStart - 3 || x > xEnd + 3) continue;
+        disc(buf, w, h, x, py(point), 2.6, card, 1);
+        disc(buf, w, h, x, py(point), 2.1, output, 1);
+    }
+    if (g.live && g.lastPoint) {
+        const x = px(g.lastPoint);
+        if (x >= xStart - 3 && x <= xEnd + 3) disc(buf, w, h, x, py(g.lastPoint), 2.6, output, 1);
+    }
+}
+
+/** Scroll the surface left by `shift` px: one memmove per row; the uncovered
+ * right edge stays transparent (alpha 0), like untouched background. */
+function scrollBuffer(buf, w, h, shift) {
+    const rowBytes = w * 4;
+    const edge = (w - shift) * 4;
+    for (let y = 0; y < h; y++) {
+        const row = y * rowBytes;
+        buf.copyWithin(row + shift * 4, row + edge, row + rowBytes);
+        buf.fill(0, row + edge, row + rowBytes);
+    }
+}
+
 /**
  * Live surface slots: key -> { id, w, h, buf, last }. One surface per chart.
  */
 const surfaceSlots = new Map();
 
-/**
- * A `ui.surface` node fed by `Images.UpdateRgba` — the contract's live
- * streaming path. The surface id is allocated once and updated in place, so a
- * per-tick redraw never allocates a new ImageId and a renderer that fades
- * fresh ids in never fires. The raster is rebuilt each call and uploaded only
- * when it changed (an idle chart uploads nothing). Returns null when the host
- * refuses the surface, so the caller can fall back to the SVG image.
- */
-function surfaceNode(Images, slot, w, h, raster) {
+/** The slot for a surface chart: id allocated once, released on size change. */
+function surfaceSlot(Images, slot, w, h) {
     w = Math.max(1, Math.round(w));
     h = Math.max(1, Math.round(h));
     let st = surfaceSlots.get(slot);
@@ -937,8 +1009,22 @@ function surfaceNode(Images, slot, w, h, raster) {
         st = { id, w, h, buf: new Uint8Array(w * h * 4), last: null };
         surfaceSlots.set(slot, st);
     }
+    return st;
+}
+
+/**
+ * A `ui.surface` node fed by `Images.UpdateRgba` — the contract's live
+ * streaming path. The surface id is allocated once and updated in place, so a
+ * per-tick redraw never allocates a new ImageId and a renderer that fades
+ * fresh ids in never fires. The raster is rebuilt each call and uploaded only
+ * when it changed (an idle chart uploads nothing). Returns null when the host
+ * refuses the surface, so the caller can fall back to the SVG image.
+ */
+function surfaceNode(Images, slot, w, h, raster) {
+    const st = surfaceSlot(Images, slot, w, h);
+    if (!st) return null;
     st.buf.fill(0);
-    raster(st.buf, w, h);
+    raster(st.buf, st.w, st.h);
     let changed = st.last === null || st.last.length !== st.buf.length;
     if (!changed) {
         for (let i = 0; i < st.buf.length; i++) {
@@ -949,13 +1035,13 @@ function surfaceNode(Images, slot, w, h, raster) {
         }
     }
     if (changed) {
-        Images.UpdateRgba(st.id, st.buf, w, h);
+        Images.UpdateRgba(st.id, st.buf, st.w, st.h);
         const old = st.last;
         st.last = st.buf;
         // The swapped-in buffer must exist: `last` is null on the first frame.
-        st.buf = old ?? new Uint8Array(w * h * 4);
+        st.buf = old ?? new Uint8Array(st.w * st.h * 4);
     }
-    return ui.surface({ image: st.id, w, h, fit: "fill" }, null);
+    return ui.surface({ image: st.id, w: st.w, h: st.h, fit: "fill" }, null);
 }
 
 /**
@@ -1012,10 +1098,46 @@ function rateSurfaceNode(Images, args) {
     const g = rateModel(args);
     const w = g.w;
     const h = RATE_H;
-    const surface = surfaceNode(Images, "stats-rate", w, h, (buf, bw, bh) =>
-        rateRaster(buf, bw, bh, g, args.dark),
-    );
-    if (!surface) return null;
+    // Everything the curve geometry derives from data. When it repeats, the
+    // tick is a pure scroll of the window: the buffer memmoves left and only
+    // the uncovered columns rasterize (Rafael, 2026-12-18: rebuilding the
+    // whole raster per tick is the expensive part). The static grid and
+    // average line redraw full width after the shift so their dash phase
+    // never drifts with the curve.
+    const key = [
+        g.scaleMax,
+        g.averageY,
+        g.windowFull,
+        g.live,
+        args.range,
+        g.points.length,
+        g.points.length > 0 ? g.points[0].t : 0,
+        g.points.length > 0 ? g.points[g.points.length - 1].t : 0,
+        g.stepPoints.length,
+    ].join("|");
+    const st = surfaceSlot(Images, "stats-rate", w, h);
+    if (!st) return null;
+    if (st.key !== key) {
+        st.key = key;
+        st.chartNow = args.now;
+        st.accum = 0;
+        st.pxPerMs = g.pw / ((WINDOW_MINUTES[args.range] ?? 5) * 60_000);
+        st.buf.fill(0);
+        rateRaster(st.buf, st.w, st.h, g, args.dark);
+        Images.UpdateRgba(st.id, st.buf, st.w, st.h);
+    } else {
+        st.accum += (args.now - st.chartNow) * st.pxPerMs;
+        st.chartNow = args.now;
+        const shift = Math.min(st.w - 1, Math.floor(st.accum));
+        if (shift >= 1) {
+            st.accum -= shift;
+            scrollBuffer(st.buf, st.w, st.h, shift);
+            rateStatic(st.buf, st.w, st.h, g, args.dark);
+            rateStrip(st.buf, st.w, st.h, g, args.dark, st.w - shift, st.w);
+            Images.UpdateRgba(st.id, st.buf, st.w, st.h);
+        }
+    }
+    const surface = ui.surface({ image: st.id, w, h, fit: "fill" }, null);
     const yRight = w - (RATE_LEFT - 4);
     const labels = [
         // Y labels, right-aligned in the gutter on the two grid lines.
