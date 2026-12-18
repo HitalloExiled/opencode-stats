@@ -1,8 +1,11 @@
-// Stats window half (Psychoscript): the side panel (stats + prompt tabs) and
-// three palette commands. The legacy panel registered two session.panel menu
-// items alongside it; the new contract drops them — the panel's own launcher
-// (AddPanel, `launcher` defaults to true) is the + menu and New tab entry, so
-// a menu item alongside it would show the panel twice.
+// Stats window half (Psychoscript): the side panel (stats + prompt tabs),
+// three palette commands and the two session.panel menu items of the legacy.
+// The panel has `list` (instance tabs), and instance panels are NOT offered
+// in the + launcher (empirical: Rafael's report 2026-12-18 — Statistics was
+// missing from the panel menu), so the menu items are the way in. Panels
+// without `list` (notes/plans/memory) ARE listed by the launcher, and adding
+// a menu item there would duplicate (note #385) — this distinction is why
+// stats keeps the menu items.
 //
 // The legacy session header strip (the tok/s pill) is NOT ported: Rune places
 // the session.header slot away from the legacy spot (it rendered twice in the
@@ -145,12 +148,50 @@ module.exports = plugin.defineWindow((ctx) => {
     /* ---------- panel ---------- */
 
     let panelReg = null;
+    let menuStatsReg = null;
+    let menuPromptReg = null;
+
+    // The two legacy menu items: Statistics (order 43) and System prompt
+    // (order 44), opening the panel's instances. The launcher does not offer
+    // instance panels, so these are the + menu entries (Rafael's report
+    // 2026-12-18: Statistics was missing from the panel menu).
+    function registerMenuItems() {
+        if (menuStatsReg != null) menuStatsReg.Withdraw();
+        if (menuPromptReg != null) menuPromptReg.Withdraw();
+        menuStatsReg = null;
+        menuPromptReg = null;
+
+        menuStatsReg = ctx.AddMenuItem({
+            menu: "session.panel",
+            id: "stats",
+            title: T("stats.title"),
+            order: 43,
+            icon: "window-analytics",
+            run: () => {
+                const routed = Sessions.Routed();
+                if (!routed) return;
+                Layout.OpenPanel("stats", { sessionId: routed.id });
+            },
+        });
+
+        menuPromptReg = ctx.AddMenuItem({
+            menu: "session.panel",
+            id: "prompt",
+            title: T("prompt.title"),
+            order: 44,
+            icon: "file-document",
+            run: () => {
+                const routed = Sessions.Routed();
+                if (!routed) return;
+                Layout.OpenPanel("stats", { sessionId: routed.id, instance: "prompt" });
+            },
+        });
+    }
 
     function registerPanel() {
         if (panelReg != null) panelReg.Withdraw();
         panelReg = null;
 
-        // No session.panel menu items: the launcher already lists the panel.
         panelReg = ctx.AddPanel({
             id: "stats",
             title: T("stats.title"),
@@ -175,10 +216,12 @@ module.exports = plugin.defineWindow((ctx) => {
     }
 
     registerCommands();
+    registerMenuItems();
     registerPanel();
 
     I18n.Changed.Connect(() => {
         registerCommands();
+        registerMenuItems();
         registerPanel();
     });
 
