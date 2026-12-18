@@ -132,7 +132,7 @@ function createStatsBody(bundle) {
                 initialized: false,
                 prevActive: false,
                 prevBusy: false,
-                slideSeenAt: undefined,
+                tabVisible: false,
                 chartNow: undefined,
                 prevEnabled: true,
                 lastCompactionId: undefined,
@@ -292,21 +292,15 @@ function createStatsBody(bundle) {
     // once the last positive point leaves the window and new data re-arms it.
     // The port mirrors the gate event-driven: the loop ticks only while a stats
     // tab is the visible instance and its session has a visible positive rate
-    // point (it fires the shared redraw, so the window slides); when there is
-    // nothing to slide the loop stays stopped instead of polling — every render
-    // (a store push, a tab switch, a range change) re-arms it, so a new turn or
-    // a re-shown tab resumes the slide with no extra wiring. A stopped loop
-    // costs nothing: the panel closed, hidden tab or idle session with no point
-    // in view all end the slide and keep the process idle (Rafael, 2026-12-18:
-    // the unconditional 30 Hz poll raised CPU while the panel was open).
+    // point (it advances the rate surface in place via charts.slideRate, so the
+    // window slides); when there is nothing to slide the loop stays stopped
+    // instead of polling — every render (a store push, a tab switch, a range
+    // change) re-arms it, so a new turn or a re-shown tab resumes the slide with
+    // no extra wiring. A stopped loop costs nothing: the panel closed, hidden
+    // tab or idle session with no point in view all end the slide and keep the
+    // process idle (Rafael, 2026-12-18: the unconditional 30 Hz poll raised CPU
+    // while the panel was open, and the per-tick whole-view redraw flickered).
     const SLIDE_SECONDS = 0.033;
-
-    /**
-     * How long a stats render may be missing before the tab counts as gone
-     * (switched to the prompt tab, panel closed): the clock stops firing. The
-     * clock's own Fire re-renders every 33 ms, so a visible tab never expires.
-     */
-    const SLIDE_FRESH_MS = 500;
 
     /** Any visible sample of the session with a positive value in the window. */
     function hasPointInView(sessionId, t0, now) {
@@ -322,7 +316,11 @@ function createStatsBody(bundle) {
         const t0 = now - minutes * 60_000;
         let sliding = false;
         for (const [sessionId, state] of states) {
-            if (state.slideSeenAt === undefined || now - state.slideSeenAt > SLIDE_FRESH_MS) continue;
+            // Visibility is a render-time fact, not a freshness window: a tab
+            // gone from view flips its state at the next render and the clock
+            // stops with it (ticks no longer re-render, so nothing would keep a
+            // stale timestamp alive).
+            if (!state.tabVisible) continue;
             if (hasPointInView(sessionId, t0, now)) {
                 // The window slides only at these ticks: stamp the chart clock
                 // so a host-driven re-render between ticks keeps the same frame.
@@ -341,7 +339,9 @@ function createStatsBody(bundle) {
             slideArmed = false;
             if (task.signal.aborted) return;
             if (!anySliding()) return; // nothing to slide: stay stopped until a render re-arms
-            redraw.Fire();
+            // Advance the surface in place: no redraw.Fire, so a tick never
+            // re-renders the body or churns its nodes (Rafael, 2026-12-18).
+            charts.slideRate(Date.now());
             armSlide();
         });
     }
@@ -362,15 +362,13 @@ function createStatsBody(bundle) {
         // refreshes the server reference when the session moved servers.
         liveStore.track(sessionId, server);
 
-        // This render is the stats tab being the visible instance: refresh the
-        // timestamp the slide clock gates on (a tab gone from view stops the
-        // clock once the timestamp goes stale) and re-arm it — the loop is
-        // event-driven, so this render is what resumes a stopped slide when a
-        // positive point is back in view.
-        if (props.active && enabled) {
-            state.slideSeenAt = Date.now();
-            armSlide();
-        }
+        // This render is the stats tab being the visible instance: record the
+        // visibility the slide clock gates on (a tab gone from view stops the
+        // clock at its next tick) and re-arm it — the loop is event-driven, so
+        // this render is what resumes a stopped slide when a positive point is
+        // back in view.
+        state.tabVisible = Boolean(props.active && enabled);
+        if (state.tabVisible) armSlide();
 
         /* ---------- resources ---------- */
 

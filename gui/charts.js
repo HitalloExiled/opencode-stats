@@ -979,7 +979,9 @@ function scrollBuffer(buf, w, h, shift) {
     const edge = (w - shift) * 4;
     for (let y = 0; y < h; y++) {
         const row = y * rowBytes;
-        buf.copyWithin(row + shift * 4, row + edge, row + rowBytes);
+        // Left scroll: columns [shift, w) move to [0, w-shift); the uncovered
+        // right edge stays transparent (alpha 0), like untouched background.
+        buf.copyWithin(row, row + shift * 4, row + rowBytes);
         buf.fill(0, row + edge, row + rowBytes);
     }
 }
@@ -1041,7 +1043,8 @@ function surfaceNode(Images, slot, w, h, raster) {
         // The swapped-in buffer must exist: `last` is null on the first frame.
         st.buf = old ?? new Uint8Array(st.w * st.h * 4);
     }
-    return ui.surface({ image: st.id, w: st.w, h: st.h, fit: "fill" }, null);
+    if (!st.node) st.node = ui.surface({ image: st.id, w: st.w, h: st.h, fit: "fill" }, null);
+    return st.node;
 }
 
 /**
@@ -1098,46 +1101,35 @@ function rateSurfaceNode(Images, args) {
     const g = rateModel(args);
     const w = g.w;
     const h = RATE_H;
-    // Everything the curve geometry derives from data. When it repeats, the
-    // tick is a pure scroll of the window: the buffer memmoves left and only
-    // the uncovered columns rasterize (Rafael, 2026-12-18: rebuilding the
-    // whole raster per tick is the expensive part). The static grid and
-    // average line redraw full width after the shift so their dash phase
-    // never drifts with the curve.
-    const key = [
-        g.scaleMax,
-        g.averageY,
-        g.windowFull,
-        g.live,
-        args.range,
-        g.points.length,
-        g.points.length > 0 ? g.points[0].t : 0,
-        g.points.length > 0 ? g.points[g.points.length - 1].t : 0,
-        g.stepPoints.length,
-    ].join("|");
+    const key = rateKey(g, args.range);
     const st = surfaceSlot(Images, "stats-rate", w, h);
     if (!st) return null;
+    st.images = Images;
     if (st.key !== key) {
+        // A data event: full raster, and the pinned labels follow the new
+        // scale. Sliding is slideRate()'s job, so a render never scrolls.
         st.key = key;
+        st.args = args;
+        st.g = g;
         st.chartNow = args.now;
         st.accum = 0;
         st.pxPerMs = g.pw / ((WINDOW_MINUTES[args.range] ?? 5) * 60_000);
         st.buf.fill(0);
         rateRaster(st.buf, st.w, st.h, g, args.dark);
         Images.UpdateRgba(st.id, st.buf, st.w, st.h);
-    } else {
-        st.accum += (args.now - st.chartNow) * st.pxPerMs;
-        st.chartNow = args.now;
-        const shift = Math.min(st.w - 1, Math.floor(st.accum));
-        if (shift >= 1) {
-            st.accum -= shift;
-            scrollBuffer(st.buf, st.w, st.h, shift);
-            rateStatic(st.buf, st.w, st.h, g, args.dark);
-            rateStrip(st.buf, st.w, st.h, g, args.dark, st.w - shift, st.w);
-            Images.UpdateRgba(st.id, st.buf, st.w, st.h);
-        }
+        st.node = null;
     }
-    const surface = ui.surface({ image: st.id, w, h, fit: "fill" }, null);
+    // One node object per model: renders never churn the surface or the text
+    // nodes — the port's equivalent of Solid rewriting attributes on the same
+    // DOM nodes (the Electron version patched path/circle in place per tick).
+    if (!st.node) st.node = rateNode(st, w, h);
+    return st.node;
+}
+
+/** The rate card's node tree: the live surface plus the pinned axis texts. */
+function rateNode(st, w, h) {
+    const { args, g } = st;
+    const surface = ui.surface({ image: st.id, w: st.w, h: st.h, fit: "fill" }, null);
     const yRight = w - (RATE_LEFT - 4);
     const labels = [
         // Y labels, right-aligned in the gutter on the two grid lines.
@@ -1175,6 +1167,63 @@ function rateSurfaceNode(Images, args) {
     return ui.box({ w, h, shrink: false }, [surface, ...labels]);
 }
 
+/** Everything the curve geometry derives from data. Time advancing is NOT in
+ * the key: that advance is the slide itself (slideRate scrolls it). */
+function rateKey(g, range) {
+    return [
+        g.scaleMax,
+        g.averageY,
+        g.windowFull,
+        g.live,
+        range,
+        g.points.length,
+        g.points.length > 0 ? g.points[0].t : 0,
+        g.points.length > 0 ? g.points[g.points.length - 1].t : 0,
+        g.stepPoints.length,
+    ].join("|");
+}
+
+/**
+ * Advance the rate surface by real time WITHOUT a render: the slide clock
+ * (stats-body) calls this per tick instead of firing the shared redraw, so a
+ * tick never re-renders the body or churns its UI nodes — the in-place patch
+ * the Electron/Solid version did by rewriting path attributes on the same DOM
+ * nodes. Returns true when the surface pixels changed.
+ */
+function slideRate(now) {
+    const st = surfaceSlots.get("stats-rate");
+    if (!st || !st.args || !st.images) return false;
+    const g = rateModel({ ...st.args, now });
+    if (rateKey(g, st.args.range) !== st.key) {
+        // Data slipped in without a render in between: rebuild the full raster
+        // so the frame never shows stale geometry.
+        st.key = rateKey(g, st.args.range);
+        st.g = g;
+        st.chartNow = now;
+        st.accum = 0;
+        st.buf.fill(0);
+        rateRaster(st.buf, st.w, st.h, g, st.args.dark);
+        st.images.UpdateRgba(st.id, st.buf, st.w, st.h);
+        return true;
+    }
+    const dt = Math.max(0, now - st.chartNow);
+    st.chartNow = now;
+    st.accum += dt * st.pxPerMs;
+    const shift = Math.min(st.w - 1, Math.floor(st.accum));
+    if (shift < 1) return false;
+    st.accum -= shift;
+    // Left scroll of the pixels, static grid/average line redrawn full width
+    // (the dash phase must not drift), and only the uncovered right columns
+    // rasterized — area, line and dots in CURRENT window coords, so they line
+    // up with the scrolled pixels (Rafael, 2026-12-18: rebuilding the whole
+    // raster per tick was the expensive part).
+    scrollBuffer(st.buf, st.w, st.h, shift);
+    rateStatic(st.buf, st.w, st.h, g, st.args.dark);
+    rateStrip(st.buf, st.w, st.h, g, st.args.dark, st.w - shift, st.w);
+    st.images.UpdateRgba(st.id, st.buf, st.w, st.h);
+    return true;
+}
+
 module.exports = {
     palette,
     mix,
@@ -1192,6 +1241,7 @@ module.exports = {
     chartImage,
     gaugeSurfaceNode,
     rateSurfaceNode,
+    slideRate,
     WINDOW_MINUTES,
     RATE_MIN_WIDTH,
     CTX_MIN_WIDTH,
