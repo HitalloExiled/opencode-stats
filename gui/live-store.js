@@ -124,6 +124,9 @@ function createLiveStore({ Sessions, Server, obs, sig }) {
             entry = {
                 serverId: serverId ?? null,
                 wasBusy: false,
+                // Last pushed live sample value: a repeated value is invisible
+                // (flat idle, tool wait), so it must not fire a redraw.
+                lastValue: undefined,
                 state: {
                     buffer: createRingBuffer(SAMPLE_CAPACITY),
                     tracker: new LiveRateTracker(),
@@ -177,6 +180,7 @@ function createLiveStore({ Sessions, Server, obs, sig }) {
         entry.state.finalizedStep = undefined;
         entry.state.buffer.clear();
         entry.state.tracker.reset();
+        entry.lastValue = undefined;
     }
 
     /**
@@ -260,7 +264,18 @@ function createLiveStore({ Sessions, Server, obs, sig }) {
         const messages = listed.slice().reverse();
         const turn = lastAssistantTurn(findTurns(messages));
         const result = sampleLiveState(entry.state, { running: true, turn, now });
-        let changed = result.turnChanged || result.sample !== undefined;
+        // A live sample only redraws when it changes what the chart shows: a new
+        // value (the rate moved) or the entry's first sample. Repeated zeros —
+        // flat idle, tool wait, the gap between steps — are invisible (the last
+        // frame already drew them), so they push the sample without firing: the
+        // legacy's fine-grained reactivity re-rendered the gauge/line only when
+        // the value changed, and the port's whole-view redraw must match that
+        // (Rafael, 2026-12-18: the 3 Hz redraw of a static frame raised CPU).
+        let changed = result.turnChanged;
+        if (result.sample !== undefined) {
+            if (entry.lastValue === undefined || result.sample.value !== entry.lastValue) changed = true;
+            entry.lastValue = result.sample.value;
+        }
 
         // Append the exact point as soon as a step completes. The legacy order
         // matters: finalizedStep is set BEFORE the rate check, so a step whose

@@ -290,12 +290,15 @@ function createStatsBody(bundle) {
     // The legacy rate chart keeps its own 33 ms clock while some visible sample
     // is positive (hasPoint), so the sliding window moves at 30 fps; it stops
     // once the last positive point leaves the window and new data re-arms it.
-    // The port has no per-component reactivity, so a self-rearming loop mirrors
-    // the gate: while a stats tab is the visible instance and its session has a
-    // visible positive rate point it fires the shared redraw (the frame reads a
-    // fresh Date.now(), so the window slides); otherwise it stops firing and the
-    // chart freezes. The loop keeps polling — a cheap scan — so a new turn
-    // resumes the slide with no extra wiring.
+    // The port mirrors the gate event-driven: the loop ticks only while a stats
+    // tab is the visible instance and its session has a visible positive rate
+    // point (it fires the shared redraw, so the window slides); when there is
+    // nothing to slide the loop stays stopped instead of polling — every render
+    // (a store push, a tab switch, a range change) re-arms it, so a new turn or
+    // a re-shown tab resumes the slide with no extra wiring. A stopped loop
+    // costs nothing: the panel closed, hidden tab or idle session with no point
+    // in view all end the slide and keep the process idle (Rafael, 2026-12-18:
+    // the unconditional 30 Hz poll raised CPU while the panel was open).
     const SLIDE_SECONDS = 0.033;
 
     /**
@@ -337,11 +340,11 @@ function createStatsBody(bundle) {
         task.delay(SLIDE_SECONDS, () => {
             slideArmed = false;
             if (task.signal.aborted) return;
-            if (anySliding()) redraw.Fire();
+            if (!anySliding()) return; // nothing to slide: stay stopped until a render re-arms
+            redraw.Fire();
             armSlide();
         });
     }
-    armSlide();
 
     /* ---------- render ---------- */
 
@@ -361,8 +364,13 @@ function createStatsBody(bundle) {
 
         // This render is the stats tab being the visible instance: refresh the
         // timestamp the slide clock gates on (a tab gone from view stops the
-        // clock once the timestamp goes stale).
-        if (props.active && enabled) state.slideSeenAt = Date.now();
+        // clock once the timestamp goes stale) and re-arm it — the loop is
+        // event-driven, so this render is what resumes a stopped slide when a
+        // positive point is back in view.
+        if (props.active && enabled) {
+            state.slideSeenAt = Date.now();
+            armSlide();
+        }
 
         /* ---------- resources ---------- */
 
