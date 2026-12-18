@@ -265,6 +265,47 @@ function rateModel({ sessionSamples, liveSamples, live, range, width, now }) {
 }
 
 /**
+ * Newest positive sample time across the two drawn sets — the max `t` over the
+ * transcript step points and the live buffer — or undefined when nothing is
+ * positive. The slide gate uses it: the chart draws step points AND live
+ * samples, but step points only reach the live buffer while the session is busy
+ * (`sampleEntry` returns early when idle), so a turn's final step — pushed as
+ * the session flips idle — never lands there. A gate that scans only the buffer
+ * misses it and stops the clock while that point is still in the window,
+ * stranding the frame with a positive point drawn (Rafael's clip,
+ * 2026-12-18). Recording the max positive time at render keeps the gate honest
+ * about every point the chart draws.
+ */
+function lastPositiveTime(sessionSamples, liveSamples) {
+    let last;
+    for (const samples of [sessionSamples, liveSamples]) {
+        for (const sample of samples) {
+            if (Number.isFinite(sample.t) && Number.isFinite(sample.value) && sample.value > 0) {
+                if (last === undefined || sample.t > last) last = sample.t;
+            }
+        }
+    }
+    return last;
+}
+
+/**
+ * The slide clock's gate: keep sliding while any drawn positive sample is still
+ * inside the window (whose left edge is `t0`). `lastPositiveT` is the newest
+ * positive recorded at the last render (covers the transcript step points that
+ * never reach the buffer); the buffer scan is the fallback for a state that has
+ * not rendered yet. A recorded positive ahead of the clock counts too — the
+ * chart extends the window to the newest sample (`rateModel`'s `t1`), so the
+ * point is drawn.
+ */
+function hasPointInView(lastPositiveT, liveSamples, t0, now) {
+    if (Number.isFinite(lastPositiveT) && lastPositiveT >= t0) return true;
+    for (const sample of liveSamples) {
+        if (sample.value > 0 && sample.t >= t0 && sample.t <= now) return true;
+    }
+    return false;
+}
+
+/**
  * The tok/s line + area chart for a fixed sliding window (1m/3m/5m).
  * `labels.avg` prefixes the average label; `fmt` formats the axis and the
  * clock.
@@ -1191,6 +1232,8 @@ module.exports = {
     gaugeSurfaceNode,
     rateSurfaceNode,
     slideRate,
+    lastPositiveTime,
+    hasPointInView,
     WINDOW_MINUTES,
     RATE_MIN_WIDTH,
     CTX_MIN_WIDTH,

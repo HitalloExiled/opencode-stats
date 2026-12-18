@@ -134,6 +134,7 @@ function createStatsBody(bundle) {
                 prevBusy: false,
                 tabVisible: false,
                 chartNow: undefined,
+                lastPositiveT: undefined,
                 prevEnabled: true,
                 lastCompactionId: undefined,
                 fullVersion: 0,
@@ -302,14 +303,6 @@ function createStatsBody(bundle) {
     // while the panel was open, and the per-tick whole-view redraw flickered).
     const SLIDE_SECONDS = 0.033;
 
-    /** Any visible sample of the session with a positive value in the window. */
-    function hasPointInView(sessionId, t0, now) {
-        for (const sample of liveStore.samplesFor(sessionId)) {
-            if (sample.value > 0 && sample.t >= t0 && sample.t <= now) return true;
-        }
-        return false;
-    }
-
     function anySliding() {
         const now = Date.now();
         const minutes = charts.WINDOW_MINUTES[settings.range()] ?? 5;
@@ -321,7 +314,12 @@ function createStatsBody(bundle) {
             // stops with it (ticks no longer re-render, so nothing would keep a
             // stale timestamp alive).
             if (!state.tabVisible) continue;
-            if (hasPointInView(sessionId, t0, now)) {
+            // The gate reads the newest positive recorded at render: the
+            // transcript step points never reach the live buffer once the
+            // session goes idle, so a buffer-only scan stopped the clock while
+            // the turn's final point was still drawn and stranded the frame
+            // (Rafael's clip, 2026-12-18). The buffer scan stays as fallback.
+            if (charts.hasPointInView(state.lastPositiveT, liveStore.samplesFor(sessionId), t0, now)) {
                 // The window slides only at these ticks: stamp the chart clock
                 // so a host-driven re-render between ticks keeps the same frame.
                 state.chartNow = now;
@@ -473,6 +471,14 @@ function createStatsBody(bundle) {
 
         const liveSamples = liveStore.samplesFor(sessionId);
         const latestLive = liveStore.latestSample(sessionId);
+
+        // The slide gate's source of truth: the newest positive sample the chart
+        // draws (step points + live buffer). The buffer only receives step points
+        // while the session is busy, so the turn's final point — pushed as it
+        // flips idle — is invisible to a buffer-only scan; recording it here keeps
+        // the clock sliding until that point leaves the window instead of
+        // stranding the frame with it still drawn.
+        state.lastPositiveT = charts.lastPositiveTime(sessionSamples, liveSamples);
 
         // The rate window slides only at the 33 ms slide clock's ticks (the
         // stored chartNow): a host-driven re-render between ticks — a streamed
@@ -1135,7 +1141,10 @@ function createStatsBody(bundle) {
                         `${T(entry.labelKey)} `,
                         { text: fmt.formatTokens(entry.value), bold: true, color: "text-base" },
                         " ",
-                        { text: fmt.formatPercent(entry.share), color: "text-faint", tabular: true },
+                        // No `tabular`: the host validates ui.rich segment props
+                        // and rejects unknown ones (2.6.4 halts the whole panel);
+                        // ui.text keeps it.
+                        { text: fmt.formatPercent(entry.share), color: "text-faint" },
                     ],
                     { size: 10, color: "text-faint" },
                 ),
