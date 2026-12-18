@@ -155,6 +155,18 @@ module.exports = plugin.defineWindow((ctx) => {
     // (order 44), opening the panel's instances. The launcher does not offer
     // instance panels, so these are the + menu entries (Rafael's report
     // 2026-12-18: Statistics was missing from the panel menu).
+    //
+    // Rafael's second report (2026-12-18): the entries stay in the + menu even
+    // with the tab already open, while launcher-listed panels (notes/plans/
+    // memory) drop out. The contract hides them: `when` gates the + menu list
+    // and `opened` gates the New tab view, both per session, evaluated by the
+    // host when the menu is built. Instance tab keys are `<plugin>:<instance>`
+    // (contract: AddPanel `list`), read from the session's stored tabs.
+    function instanceOpen(sessionId, instance) {
+        const keys = Layout.StoredPanels(sessionId) ?? [];
+        return keys.includes(`stats:${instance}`);
+    }
+
     function registerMenuItems() {
         if (menuStatsReg != null) menuStatsReg.Withdraw();
         if (menuPromptReg != null) menuPromptReg.Withdraw();
@@ -167,6 +179,8 @@ module.exports = plugin.defineWindow((ctx) => {
             title: T("stats.title"),
             order: 43,
             icon: "window-analytics",
+            when: (sessionId) => !instanceOpen(sessionId, "stats"),
+            opened: (sessionId) => instanceOpen(sessionId, "stats"),
             run: () => {
                 const routed = Sessions.Routed();
                 if (!routed) return;
@@ -180,6 +194,8 @@ module.exports = plugin.defineWindow((ctx) => {
             title: T("prompt.title"),
             order: 44,
             icon: "file-document",
+            when: (sessionId) => !instanceOpen(sessionId, "prompt"),
+            opened: (sessionId) => instanceOpen(sessionId, "prompt"),
             run: () => {
                 const routed = Sessions.Routed();
                 if (!routed) return;
