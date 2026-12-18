@@ -133,6 +133,7 @@ function createStatsBody(bundle) {
                 prevActive: false,
                 prevBusy: false,
                 slideSeenAt: undefined,
+                chartNow: undefined,
                 prevEnabled: true,
                 lastCompactionId: undefined,
                 fullVersion: 0,
@@ -316,11 +317,17 @@ function createStatsBody(bundle) {
         const now = Date.now();
         const minutes = charts.WINDOW_MINUTES[settings.range()] ?? 5;
         const t0 = now - minutes * 60_000;
+        let sliding = false;
         for (const [sessionId, state] of states) {
             if (state.slideSeenAt === undefined || now - state.slideSeenAt > SLIDE_FRESH_MS) continue;
-            if (hasPointInView(sessionId, t0, now)) return true;
+            if (hasPointInView(sessionId, t0, now)) {
+                // The window slides only at these ticks: stamp the chart clock
+                // so a host-driven re-render between ticks keeps the same frame.
+                state.chartNow = now;
+                sliding = true;
+            }
         }
-        return false;
+        return sliding;
     }
 
     let slideArmed = false;
@@ -371,6 +378,10 @@ function createStatsBody(bundle) {
 
         const firstRender = !state.initialized;
         const mounting = state.prevActive === false && props.active;
+
+        // A remount starts the chart clock fresh (the legacy chart component
+        // mounts with Date.now()).
+        if (mounting) state.chartNow = undefined;
 
         // Mount or re-show: load the active history (with the loading row) and
         // the capture.
@@ -456,6 +467,17 @@ function createStatsBody(bundle) {
 
         const liveSamples = liveStore.samplesFor(sessionId);
         const latestLive = liveStore.latestSample(sessionId);
+
+        // The rate window slides only at the 33 ms slide clock's ticks (the
+        // stored chartNow): a host-driven re-render between ticks — a streamed
+        // delta bumping the message version — keeps the same frame instead of
+        // sliding at the token cadence. A newest sample ahead of the clock
+        // resyncs it (the legacy's re-sync effect).
+        let chartNow = state.chartNow;
+        if (chartNow === undefined) chartNow = state.chartNow = now;
+        else if (latestLive !== undefined && latestLive.t > chartNow) {
+            chartNow = state.chartNow = latestLive.t;
+        }
 
         // Idle: the gauge drops to zero like the chart; the last step's rate is
         // only a fallback while the first live sample of a new turn is missing.
@@ -594,6 +616,7 @@ function createStatsBody(bundle) {
             busy,
             running,
             now,
+            rateNow: chartNow,
             dark,
             palette,
             loaded,
@@ -812,7 +835,7 @@ function createStatsBody(bundle) {
             live: frame.running,
             range: frame.range,
             width: rateW,
-            now: frame.now,
+            now: frame.rateNow,
             fmt,
             labels: { avg: T("stats.avg") },
             dark: frame.dark,
