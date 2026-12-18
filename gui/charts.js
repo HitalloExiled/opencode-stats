@@ -35,6 +35,47 @@ function f2(value) {
     return Number.isFinite(value) ? value.toFixed(2) : "0";
 }
 
+/* ---------- SVG element factories ---------- */
+
+/**
+ * Minimal SVG element factories: the chart builders describe geometry only and
+ * one place owns tag/attribute serialization (numbers: integers verbatim,
+ * decimals through f2; undefined attributes are skipped). `children === null`
+ * self-closes the element. Values are not escaped — inputs are controlled
+ * (palette colors, numbers, i18n strings). Maintenance win: palettes, fonts
+ * and rounding live here, not repeated per builder (Rafael, 2026-12-18).
+ */
+function el(tag, at, children = null) {
+    let out = `<${tag}`;
+    for (const key of Object.keys(at)) {
+        const value = at[key];
+        if (value === undefined || value === null) continue;
+        const rendered = typeof value === "number" ? (Number.isInteger(value) ? String(value) : f2(value)) : value;
+        out += ` ${key}="${rendered}"`;
+    }
+    return children === null ? `${out}/>` : `${out}>${children}</${tag}>`;
+}
+
+/** The chart root: xmlns, viewBox and aspect policy, optional a11y label. */
+function svgRoot(w, h, aspect, children, aria) {
+    return el(
+        "svg",
+        {
+            xmlns: "http://www.w3.org/2000/svg",
+            viewBox: `0 0 ${w} ${h}`,
+            preserveAspectRatio: aspect,
+            role: aria === undefined ? undefined : "img",
+            "aria-label": aria,
+        },
+        children,
+    );
+}
+
+/** Text with the chart font stack and the 8px axis size as defaults. */
+function textEl(at, content) {
+    return el("text", { "font-family": FONT, "font-size": 8, ...at }, content);
+}
+
 /**
  * The chart palette per theme: the legacy `--stats-*` variables and the
  * `--v2-*` tokens they resolve to, both schemes (dark first).
@@ -122,34 +163,28 @@ function gaugeModel({ value, average, max }) {
 function gaugeSvg({ value, average, max, unit, aria, fmt, dark }) {
     const p = palette(dark);
     const m = gaugeModel({ value, average, max });
+    const number = value === undefined || !Number.isFinite(value) ? "—" : fmt.formatRate(value);
 
-    let avgTick = "";
+    const kids = [
+        el("path", { d: GAUGE_ARC, fill: "none", stroke: p.borderStrong, "stroke-width": 11, "stroke-linecap": "round", pathLength: 100 }),
+        el("path", { d: GAUGE_ARC, fill: "none", stroke: p.output, "stroke-width": 11, "stroke-linecap": "round", pathLength: 100, "stroke-dasharray": `${f2(m.ratio * 100)} 100` }),
+    ];
     if (m.avgRatio !== undefined) {
         const theta = Math.PI * (1 - m.avgRatio);
         const inner = GAUGE_R - 9;
         const outer = GAUGE_R + 9;
-        avgTick =
-            `<line x1="${f2(GAUGE_CX + inner * Math.cos(theta))}" y1="${f2(GAUGE_CY - inner * Math.sin(theta))}" ` +
-            `x2="${f2(GAUGE_CX + outer * Math.cos(theta))}" y2="${f2(GAUGE_CY - outer * Math.sin(theta))}" ` +
-            `stroke="${p.muted}" stroke-width="1.4" stroke-linecap="round"/>`;
+        kids.push(el("line", {
+            x1: GAUGE_CX + inner * Math.cos(theta),
+            y1: GAUGE_CY - inner * Math.sin(theta),
+            x2: GAUGE_CX + outer * Math.cos(theta),
+            y2: GAUGE_CY - outer * Math.sin(theta),
+            stroke: p.muted, "stroke-width": 1.4, "stroke-linecap": "round",
+        }));
     }
-
-    const dot = m.dot
-        ? `<circle cx="${f2(m.dot.x)}" cy="${f2(m.dot.y)}" r="3.2" fill="${p.output}"/>`
-        : "";
-
-    const number = value === undefined || !Number.isFinite(value) ? "—" : fmt.formatRate(value);
-
-    return (
-        `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 100" preserveAspectRatio="xMidYMid meet" role="img" aria-label="${aria}">` +
-        `<path d="${GAUGE_ARC}" fill="none" stroke="${p.borderStrong}" stroke-width="11" stroke-linecap="round" pathLength="100"/>` +
-        `<path d="${GAUGE_ARC}" fill="none" stroke="${p.output}" stroke-width="11" stroke-linecap="round" pathLength="100" stroke-dasharray="${f2(m.ratio * 100)} 100"/>` +
-        avgTick +
-        dot +
-        `<text x="${GAUGE_CX}" y="70" text-anchor="middle" font-family="${FONT}" font-size="27" font-weight="720" letter-spacing="-0.8" fill="${p.text}">${number}</text>` +
-        `<text x="${GAUGE_CX}" y="86" text-anchor="middle" font-family="${FONT}" font-size="10" font-weight="600" letter-spacing="0.5" fill="${p.faint}">${unit.toUpperCase()}</text>` +
-        `</svg>`
-    );
+    if (m.dot) kids.push(el("circle", { cx: m.dot.x, cy: m.dot.y, r: 3.2, fill: p.output }));
+    kids.push(textEl({ x: GAUGE_CX, y: 70, "text-anchor": "middle", "font-size": 27, "font-weight": 720, "letter-spacing": "-0.8", fill: p.text }, number));
+    kids.push(textEl({ x: GAUGE_CX, y: 86, "text-anchor": "middle", "font-size": 10, "font-weight": 600, "letter-spacing": "0.5", fill: p.faint }, unit.toUpperCase()));
+    return svgRoot(160, 100, "xMidYMid meet", kids.join(""), aria);
 }
 
 /* ---------- rate history ---------- */
@@ -249,38 +284,32 @@ function rateSvg({ sessionSamples, liveSamples, live, range, width, now, fmt, la
     const area = history.areaPath(points, pw, RATE_PH);
     const lastPoint = points[points.length - 1];
 
-    let svg =
-        `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${RATE_H}" preserveAspectRatio="none">`;
+    const kids = [];
     for (const ratio of [0, 1]) {
-        const y = f2(RATE_TOP + RATE_PH * (1 - ratio));
-        svg +=
-            `<line x1="${RATE_LEFT}" x2="${w - RATE_RIGHT}" y1="${y}" y2="${y}" stroke="${p.borderMuted}" stroke-width="1" stroke-dasharray="2 4"/>` +
-            `<text x="${RATE_LEFT - 4}" y="${f2(RATE_TOP + RATE_PH * (1 - ratio) + 3)}" text-anchor="end" font-family="${FONT}" font-size="8" fill="${p.faint}">${fmt.formatRate(scaleMax * ratio, 0)}</text>`;
+        const y = RATE_TOP + RATE_PH * (1 - ratio);
+        kids.push(el("line", { x1: RATE_LEFT, x2: w - RATE_RIGHT, y1: y, y2: y, stroke: p.borderMuted, "stroke-width": 1, "stroke-dasharray": "2 4" }));
+        kids.push(textEl({ x: RATE_LEFT - 4, y: y + 3, "text-anchor": "end", fill: p.faint }, fmt.formatRate(scaleMax * ratio, 0)));
     }
     if (averageY !== undefined) {
-        const y = f2(averageY);
-        svg += `<line x1="${RATE_LEFT}" x2="${w - RATE_RIGHT}" y1="${y}" y2="${y}" stroke="${p.muted}" stroke-width="1" stroke-dasharray="3 4"/>`;
+        kids.push(el("line", { x1: RATE_LEFT, x2: w - RATE_RIGHT, y1: averageY, y2: averageY, stroke: p.muted, "stroke-width": 1, "stroke-dasharray": "3 4" }));
     }
-    svg += `<g transform="translate(${RATE_LEFT} ${RATE_TOP})">`;
+    const plot = [];
     if (points.length > 0) {
-        if (windowFull) {
-            svg += `<path d="${area}" fill="${p.output}" fill-opacity="0.12"/>`;
-        }
-        svg += `<path d="${line}" fill="none" stroke="${p.output}" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/>`;
+        if (windowFull) plot.push(el("path", { d: area, fill: p.output, "fill-opacity": 0.12 }));
+        plot.push(el("path", { d: line, fill: "none", stroke: p.output, "stroke-width": 1.8, "stroke-linejoin": "round", "stroke-linecap": "round" }));
         for (const point of stepPoints) {
-            svg += `<circle cx="${f2(point.x * pw)}" cy="${f2((1 - point.y) * RATE_PH)}" r="2.1" fill="${p.output}" stroke="${p.card}" stroke-width="1"/>`;
+            plot.push(el("circle", { cx: point.x * pw, cy: (1 - point.y) * RATE_PH, r: 2.1, fill: p.output, stroke: p.card, "stroke-width": 1 }));
         }
         if (live && lastPoint) {
-            svg += `<circle cx="${f2(lastPoint.x * pw)}" cy="${f2((1 - lastPoint.y) * RATE_PH)}" r="2.6" fill="${p.output}"/>`;
+            plot.push(el("circle", { cx: lastPoint.x * pw, cy: (1 - lastPoint.y) * RATE_PH, r: 2.6, fill: p.output }));
         }
     }
-    svg += `</g>`;
-    svg += `<text x="${RATE_LEFT}" y="${RATE_H - 4}" text-anchor="start" font-family="${FONT}" font-size="8" fill="${p.faint}">${fmt.formatClock(t0)}</text>`;
+    kids.push(el("g", { transform: `translate(${RATE_LEFT} ${RATE_TOP})` }, plot.join("")));
+    kids.push(textEl({ x: RATE_LEFT, y: RATE_H - 4, fill: p.faint }, fmt.formatClock(t0)));
     if (averageY !== undefined && average !== undefined) {
-        svg += `<text x="${w - RATE_RIGHT}" y="${f2(Math.max(RATE_TOP + 8, averageY - 3))}" text-anchor="end" font-family="${FONT}" font-size="8" fill="${p.muted}">${labels.avg} ${fmt.formatRate(average)}</text>`;
+        kids.push(textEl({ x: w - RATE_RIGHT, y: Math.max(RATE_TOP + 8, averageY - 3), "text-anchor": "end", fill: p.muted }, `${labels.avg} ${fmt.formatRate(average)}`));
     }
-    svg += `</svg>`;
-    return svg;
+    return svgRoot(w, RATE_H, "none", kids.join(""));
 }
 
 /* ---------- context growth ---------- */
@@ -324,39 +353,34 @@ function contextSvg({ samples, checkpoints, windowSize, width, fmt, labels, dark
                 x: last > 0 ? Math.min(1, Math.max(0, history.checkpointIndex(checkpoint, windowed) / last)) : 0,
             }));
 
-    let svg =
-        `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${CTX_H}" preserveAspectRatio="none">`;
+    const kids = [];
     for (const ratio of [0, 0.5, 1]) {
         const y = CTX_TOP + CTX_PH * (1 - ratio);
-        svg +=
-            `<line x1="${CTX_LEFT}" x2="${w - CTX_RIGHT}" y1="${f2(y)}" y2="${f2(y)}" stroke="${p.borderMuted}" stroke-width="1" stroke-dasharray="2 4"/>` +
-            `<text x="${CTX_LEFT - 4}" y="${f2(y + 3)}" text-anchor="end" font-family="${FONT}" font-size="8" fill="${p.faint}">${fmt.formatTokens(scaleMax * ratio)}</text>`;
+        kids.push(el("line", { x1: CTX_LEFT, x2: w - CTX_RIGHT, y1: y, y2: y, stroke: p.borderMuted, "stroke-width": 1, "stroke-dasharray": "2 4" }));
+        kids.push(textEl({ x: CTX_LEFT - 4, y: y + 3, "text-anchor": "end", fill: p.faint }, fmt.formatTokens(scaleMax * ratio)));
     }
-    svg += `<g transform="translate(${CTX_LEFT} ${CTX_TOP})">`;
+    const plot = [];
     if (points.length > 0) {
-        svg += `<path d="${area}" fill="${p.input}" fill-opacity="0.12"/>`;
-        svg += `<path d="${line}" fill="none" stroke="${p.input}" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/>`;
+        plot.push(el("path", { d: area, fill: p.input, "fill-opacity": 0.12 }));
+        plot.push(el("path", { d: line, fill: "none", stroke: p.input, "stroke-width": 1.8, "stroke-linejoin": "round", "stroke-linecap": "round" }));
         if (dots) {
             for (const point of points) {
-                svg += `<circle cx="${f2(point.x * pw)}" cy="${f2((1 - point.y) * CTX_PH)}" r="1.5" fill="${p.input}" fill-opacity="0.55"/>`;
+                plot.push(el("circle", { cx: point.x * pw, cy: (1 - point.y) * CTX_PH, r: 1.5, fill: p.input, "fill-opacity": 0.55 }));
             }
         }
         for (const mark of marks) {
-            const x = f2(mark.x * pw);
-            svg +=
-                `<line x1="${x}" x2="${x}" y1="0" y2="${CTX_PH}" stroke="${p.reason}" stroke-width="1" stroke-dasharray="2 3"/>` +
-                `<circle cx="${x}" cy="0" r="2.4" fill="${p.reason}" stroke="${p.card}" stroke-width="1"/>`;
+            plot.push(el("line", { x1: mark.x * pw, x2: mark.x * pw, y1: 0, y2: CTX_PH, stroke: p.reason, "stroke-width": 1, "stroke-dasharray": "2 3" }));
+            plot.push(el("circle", { cx: mark.x * pw, cy: 0, r: 2.4, fill: p.reason, stroke: p.card, "stroke-width": 1 }));
         }
     }
-    svg += `</g>`;
+    kids.push(el("g", { transform: `translate(${CTX_LEFT} ${CTX_TOP})` }, plot.join("")));
     if (points.length === 0) {
-        svg += `<text x="${w / 2}" y="${CTX_TOP + CTX_PH / 2}" text-anchor="middle" font-family="${FONT}" font-size="9" fill="${p.faint}">${labels.noSamples}</text>`;
+        kids.push(textEl({ x: w / 2, y: CTX_TOP + CTX_PH / 2, "text-anchor": "middle", "font-size": 9, fill: p.faint }, labels.noSamples));
     } else {
-        svg += `<text x="${CTX_LEFT}" y="${CTX_H - 4}" text-anchor="start" font-family="${FONT}" font-size="8" fill="${p.faint}">${labels.firstRequest}</text>`;
-        svg += `<text x="${w - CTX_RIGHT}" y="${CTX_H - 4}" text-anchor="end" font-family="${FONT}" font-size="8" fill="${p.faint}">${labels.lastRequest}</text>`;
+        kids.push(textEl({ x: CTX_LEFT, y: CTX_H - 4, fill: p.faint }, labels.firstRequest));
+        kids.push(textEl({ x: w - CTX_RIGHT, y: CTX_H - 4, "text-anchor": "end", fill: p.faint }, labels.lastRequest));
     }
-    svg += `</svg>`;
-    return svg;
+    return svgRoot(w, CTX_H, "none", kids.join(""));
 }
 
 /* ---------- context composition bar ---------- */
@@ -378,36 +402,33 @@ function contextBarSvg({ entries, usedPct, compactionAt, width, labels, dark }) 
     const H = 24;
     const usedW = (w * Math.min(100, Math.max(0, usedPct))) / 100;
 
-    let svg =
-        `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${H}">`;
+    const kids = [];
     if (usedW > 0) {
-        svg +=
-            `<defs><clipPath id="ctxbar-clip"><rect x="0" y="0" width="${f2(usedW)}" height="${BAR_H}" rx="3"/></clipPath></defs>`;
+        kids.push(el("defs", {}, el("clipPath", { id: "ctxbar-clip" }, el("rect", { x: 0, y: 0, width: usedW, height: BAR_H, rx: 3 }))));
     }
-    svg += `<rect x="0.5" y="0.5" width="${w - 1}" height="${BAR_H - 1}" rx="2.5" fill="${p.band}" stroke="${p.borderMuted}" stroke-width="1"/>`;
+    kids.push(el("rect", { x: 0.5, y: 0.5, width: w - 1, height: BAR_H - 1, rx: 2.5, fill: p.band, stroke: p.borderMuted, "stroke-width": 1 }));
     if (usedW > 0) {
-        svg += `<g clip-path="url(#ctxbar-clip)">`;
+        const segs = [];
         let x = 0;
         for (const entry of entries) {
             const segW = (usedW * Math.max(0, entry.share)) / 100;
             if (segW > 0) {
-                svg += `<rect x="${f2(x)}" y="0" width="${f2(segW + 0.5)}" height="${BAR_H}" fill="${entry.color}"/>`;
+                segs.push(el("rect", { x, y: 0, width: segW + 0.5, height: BAR_H, fill: entry.color }));
             }
             x += segW;
         }
-        svg += `</g>`;
+        kids.push(el("g", { "clip-path": "url(#ctxbar-clip)" }, segs.join("")));
     }
     if (compactionAt !== undefined && Number.isFinite(compactionAt)) {
-        const x = f2(w * Math.min(1, Math.max(0, compactionAt)));
+        const x = w * Math.min(1, Math.max(0, compactionAt));
         // The legacy's 1px ring around the marker: a wider card-colored line
         // behind the warning-colored one.
-        svg += `<line x1="${x}" x2="${x}" y1="0" y2="${BAR_H}" stroke="${p.card}" stroke-width="4" opacity="0.7"/>`;
-        svg += `<line x1="${x}" x2="${x}" y1="0" y2="${BAR_H}" stroke="${p.tools}" stroke-width="2"/>`;
-        const labelX = f2((w * Math.min(90, Math.max(10, compactionAt * 100))) / 100);
-        svg += `<text x="${labelX}" y="20" text-anchor="middle" font-family="${FONT}" font-size="10" font-weight="600" letter-spacing="0.3" fill="${p.tools}">${labels.compactionPoint.toUpperCase()}</text>`;
+        kids.push(el("line", { x1: x, x2: x, y1: 0, y2: BAR_H, stroke: p.card, "stroke-width": 4, opacity: 0.7 }));
+        kids.push(el("line", { x1: x, x2: x, y1: 0, y2: BAR_H, stroke: p.tools, "stroke-width": 2 }));
+        const labelX = (w * Math.min(90, Math.max(10, compactionAt * 100))) / 100;
+        kids.push(textEl({ x: labelX, y: 20, "text-anchor": "middle", "font-size": 10, "font-weight": 600, "letter-spacing": "0.3", fill: p.tools }, labels.compactionPoint.toUpperCase()));
     }
-    svg += `</svg>`;
-    return svg;
+    return svgRoot(w, H, undefined, kids.join(""));
 }
 
 /* ---------- cost + projection ---------- */
@@ -585,83 +606,83 @@ function costSvg(model, width, fmt, labels, dark) {
         return Math.min(Math.max(tick.x, COST_LEFT + half), w - COST_RIGHT - half);
     };
 
-    let svg =
-        `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${COST_H}" preserveAspectRatio="none">` +
-        `<defs>` +
-        `<linearGradient id="cost-area" x1="0" y1="0" x2="0" y2="1">` +
-        `<stop offset="0%" stop-color="${p.output}" stop-opacity="0.24"/>` +
-        `<stop offset="100%" stop-color="${p.output}" stop-opacity="0"/>` +
-        `</linearGradient>` +
-        `<pattern id="cost-hatch" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">` +
-        `<line x1="0" y1="0" x2="0" y2="7" stroke="${p.borderMuted}" stroke-width="1"/>` +
-        `</pattern>` +
-        `</defs>`;
+    const kids = [];
+    kids.push(
+        el("defs", {}, [
+            el(
+                "linearGradient",
+                { id: "cost-area", x1: 0, y1: 0, x2: 0, y2: 1 },
+                el("stop", { offset: "0%", "stop-color": p.output, "stop-opacity": 0.24 }) +
+                    el("stop", { offset: "100%", "stop-color": p.output, "stop-opacity": 0 }),
+            ),
+            el(
+                "pattern",
+                { id: "cost-hatch", width: 7, height: 7, patternUnits: "userSpaceOnUse", patternTransform: "rotate(45)" },
+                el("line", { x1: 0, y1: 0, x2: 0, y2: 7, stroke: p.borderMuted, "stroke-width": 1 }),
+            ),
+        ].join("")),
+    );
 
     for (const row of grid) {
-        svg +=
-            `<line x1="${COST_LEFT}" x2="${w - COST_RIGHT}" y1="${f2(row.y)}" y2="${f2(row.y)}" stroke="${p.borderMuted}" stroke-width="1" stroke-dasharray="2 4"/>` +
-            `<text x="${COST_LEFT - 5}" y="${f2(row.y + 3)}" text-anchor="end" font-family="${FONT}" font-size="8" fill="${p.faint}">${row.label}</text>`;
+        kids.push(el("line", { x1: COST_LEFT, x2: w - COST_RIGHT, y1: row.y, y2: row.y, stroke: p.borderMuted, "stroke-width": 1, "stroke-dasharray": "2 4" }));
+        kids.push(textEl({ x: COST_LEFT - 5, y: row.y + 3, "text-anchor": "end", fill: p.faint }, row.label));
     }
 
     // Date checkpoints: a faint guide ties each labelled date to the plot.
     for (const tick of ticks) {
         if (tick.current || tick.hit) continue;
-        svg += `<line x1="${f2(tick.x)}" x2="${f2(tick.x)}" y1="${COST_TOP}" y2="${COST_TOP + COST_PH}" stroke="${p.borderMuted}" stroke-width="1" stroke-dasharray="2 4" stroke-opacity="0.6"/>`;
+        kids.push(el("line", { x1: tick.x, x2: tick.x, y1: COST_TOP, y2: COST_TOP + COST_PH, stroke: p.borderMuted, "stroke-width": 1, "stroke-dasharray": "2 4", "stroke-opacity": 0.6 }));
     }
 
     if (model.projected.length > 0) {
         const hatchX = xAt(model.at);
-        svg += `<rect x="${f2(hatchX)}" y="${COST_TOP}" width="${f2(Math.max(0, w - COST_RIGHT - hatchX))}" height="${COST_PH}" fill="url(#cost-hatch)"/>`;
+        kids.push(el("rect", { x: hatchX, y: COST_TOP, width: Math.max(0, w - COST_RIGHT - hatchX), height: COST_PH, fill: "url(#cost-hatch)" }));
     }
 
     if (model.budget !== undefined) {
         const y = yAt(model.budget);
-        svg += `<line x1="${COST_LEFT}" x2="${w - COST_RIGHT}" y1="${f2(y)}" y2="${f2(y)}" stroke="${p.faint}" stroke-width="1" stroke-dasharray="5 4"/>`;
+        kids.push(el("line", { x1: COST_LEFT, x2: w - COST_RIGHT, y1: y, y2: y, stroke: p.faint, "stroke-width": 1, "stroke-dasharray": "5 4" }));
         if (!yAxis.percent) {
-            svg += `<text x="${w - COST_RIGHT}" y="${f2(Math.max(COST_TOP + 8, y - 3))}" text-anchor="end" font-family="${FONT}" font-size="8" fill="${p.tools}">${labels.costLimit} ${fmt.formatCostAxis(model.budget, yAxis.max)}</text>`;
+            kids.push(textEl({ x: w - COST_RIGHT, y: Math.max(COST_TOP + 8, y - 3), "text-anchor": "end", fill: p.tools }, `${labels.costLimit} ${fmt.formatCostAxis(model.budget, yAxis.max)}`));
         }
     }
 
     if (usagePath.length > 0) {
-        if (usageArea.length > 0) {
-            svg += `<path d="${usageArea}" fill="url(#cost-area)"/>`;
-        }
-        svg += `<path d="${usagePath}" fill="none" stroke="${p.output}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`;
+        if (usageArea.length > 0) kids.push(el("path", { d: usageArea, fill: "url(#cost-area)" }));
+        kids.push(el("path", { d: usagePath, fill: "none", stroke: p.output, "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }));
     }
 
     if (projectionPath.length > 0) {
-        svg += `<path d="${projectionPath}" fill="none" stroke="${blends.forecast}" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/>`;
+        kids.push(el("path", { d: projectionPath, fill: "none", stroke: blends.forecast, "stroke-width": 1.8, "stroke-linejoin": "round", "stroke-linecap": "round" }));
     }
 
     if (forecastEnd) {
-        svg += `<circle cx="${f2(forecastEnd.x)}" cy="${f2(forecastEnd.y)}" r="2.6" fill="${blends.endDot}" stroke="${p.card}" stroke-width="1.2"/>`;
-        svg += `<text x="${f2(Math.min(forecastEnd.x, w - COST_RIGHT))}" y="${f2(Math.max(COST_TOP + 8, forecastEnd.y - 6))}" text-anchor="end" font-family="${FONT}" font-size="9" font-weight="650" fill="${p.text}">${forecastEnd.label}</text>`;
+        kids.push(el("circle", { cx: forecastEnd.x, cy: forecastEnd.y, r: 2.6, fill: blends.endDot, stroke: p.card, "stroke-width": 1.2 }));
+        kids.push(textEl({ x: Math.min(forecastEnd.x, w - COST_RIGHT), y: Math.max(COST_TOP + 8, forecastEnd.y - 6), "text-anchor": "end", "font-size": 9, "font-weight": 650, fill: p.text }, forecastEnd.label));
     }
 
     const nowX = xAt(model.at);
-    svg += `<line x1="${f2(nowX)}" x2="${f2(nowX)}" y1="${COST_TOP}" y2="${COST_TOP + COST_PH}" stroke="${p.borderMuted}" stroke-width="1"/>`;
+    kids.push(el("line", { x1: nowX, x2: nowX, y1: COST_TOP, y2: COST_TOP + COST_PH, stroke: p.borderMuted, "stroke-width": 1 }));
 
     if (model.crossingVisible && model.crossing !== undefined) {
         const crossX = xAt(model.crossing);
-        svg += `<line x1="${f2(crossX)}" x2="${f2(crossX)}" y1="${COST_TOP}" y2="${COST_TOP + COST_PH}" stroke="${p.tools}" stroke-width="1" stroke-dasharray="3 3" stroke-opacity="0.7"/>`;
+        kids.push(el("line", { x1: crossX, x2: crossX, y1: COST_TOP, y2: COST_TOP + COST_PH, stroke: p.tools, "stroke-width": 1, "stroke-dasharray": "3 3", "stroke-opacity": 0.7 }));
         const dotY = yAt(model.crossed ? model.current : model.budget ?? 0);
-        svg += `<circle cx="${f2(crossX)}" cy="${f2(dotY)}" r="2.6" fill="${p.tools}" stroke="${p.card}" stroke-width="1.2"/>`;
+        kids.push(el("circle", { cx: crossX, cy: dotY, r: 2.6, fill: p.tools, stroke: p.card, "stroke-width": 1.2 }));
     }
 
     // Date strip under the plot.
-    svg += `<rect x="${COST_LEFT}" y="${COST_H - 22}" width="${f2(Math.max(0, w - COST_LEFT - COST_RIGHT))}" height="18" rx="5" fill="${p.band}" opacity="0.5"/>`;
+    kids.push(el("rect", { x: COST_LEFT, y: COST_H - 22, width: Math.max(0, w - COST_LEFT - COST_RIGHT), height: 18, rx: 5, fill: p.band, opacity: 0.5 }));
     for (const tick of ticks) {
         const half = pillWidth(tick.label) / 2;
         if (tick.current || tick.hit) {
-            svg += `<rect x="${f2(tickX(tick) - half)}" y="${COST_H - 20}" width="${pillWidth(tick.label)}" height="16" rx="4" fill="${tick.hit ? p.tools : p.band}"${tick.hit ? ' fill-opacity="0.16"' : ""}/>`;
+            kids.push(el("rect", { x: tickX(tick) - half, y: COST_H - 20, width: pillWidth(tick.label), height: 16, rx: 4, fill: tick.hit ? p.tools : p.band, "fill-opacity": tick.hit ? 0.16 : undefined }));
         }
         const fill = tick.hit ? p.tools : tick.current ? p.text : p.faint;
-        const weight = tick.current || tick.hit ? "700" : "400";
-        svg += `<text x="${f2(tickX(tick))}" y="${COST_H - 8}" text-anchor="middle" font-family="${FONT}" font-size="8" font-weight="${weight}" fill="${fill}">${tick.label}</text>`;
+        kids.push(textEl({ x: tickX(tick), y: COST_H - 8, "text-anchor": "middle", "font-weight": tick.current || tick.hit ? 700 : 400, fill }, tick.label));
     }
 
-    svg += `</svg>`;
-    return svg;
+    return svgRoot(w, COST_H, "none", kids.join(""));
 }
 
 /**
