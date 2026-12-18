@@ -3,8 +3,9 @@
 // The slide path (charts.slideRate) scrolls the RGBA buffer left and rasterizes
 // only the uncovered columns; the full raster (rateRaster) rebuilds everything.
 // A scrolled frame must match the full raster, a sub-pixel tick must upload
-// nothing, and renders must not churn the UI node objects (the port's equivalent
-// of Solid patching attributes in place).
+// nothing, and renders must build fresh node objects — the host throws when a
+// node from an earlier render is reused — while the surface id persists and an
+// unchanged model uploads nothing.
 //
 // The gui modules require `@opencode/ui`, which only the desktop host provides,
 // so the test stubs it before loading charts.js. The sample data sits inside the
@@ -38,9 +39,14 @@ const charts = req("../gui/charts.js") as {
 
 function fakeImages() {
     const uploads: Uint8Array[] = [];
+    const counters = { creates: 0 };
     return {
         uploads,
-        CreateSurface: () => 42,
+        counters,
+        CreateSurface: () => {
+            counters.creates++;
+            return 42;
+        },
         UpdateRgba: (_id: number, buf: Uint8Array) => {
             uploads.push(Uint8Array.from(buf));
         },
@@ -83,9 +89,11 @@ test("a slide tick scrolls and matches a full raster; sub-pixel ticks upload not
     const images = fakeImages();
     const node1 = charts.rateSurfaceNode(images, { ...base, now });
     expect(images.uploads.length).toBe(1);
-    // Renders with an unchanged model return the same node object (no churn).
+    // Renders build fresh node objects (the host forbids reuse); the surface
+    // id persists and an unchanged model uploads nothing.
     const node2 = charts.rateSurfaceNode(images, { ...base, now });
-    expect(node2).toBe(node1);
+    expect(node2).not.toBe(node1);
+    expect(images.counters.creates).toBe(1);
     expect(images.uploads.length).toBe(1);
 
     // One slide tick of exactly 2 px: scroll + strip, one upload.
@@ -116,7 +124,9 @@ test("a slide tick scrolls and matches a full raster; sub-pixel ticks upload not
     charts.rateRaster(full5, w, h, charts.rateModel({ ...base, now: now5 }), false);
     expect(sameBytes(scrolled3, full5)).toBeGreaterThan(0.95);
 
-    // A data/range change forces the full raster again.
+    // A data/range change forces the full raster again; the slot (and its id)
+    // persists across the range change (same size).
     charts.rateSurfaceNode(images, { ...base, range: "3m", now: now5 });
     expect(images.uploads.length).toBe(6);
+    expect(images.counters.creates).toBe(1);
 });

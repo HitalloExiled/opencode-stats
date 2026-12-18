@@ -1039,9 +1039,12 @@ function surfaceSlot(Images, slot, w, h) {
  * A `ui.surface` node fed by `Images.UpdateRgba` — the contract's live
  * streaming path. The surface id is allocated once and updated in place, so a
  * per-tick redraw never allocates a new ImageId and a renderer that fades
- * fresh ids in never fires. The raster is rebuilt each call and uploaded only
- * when it changed (an idle chart uploads nothing). Returns null when the host
- * refuses the surface, so the caller can fall back to the SVG image.
+ * fresh ids in never fires. The node object is fresh per render — the host
+ * throws when a node from an earlier render is reused ("build it again or use
+ * view.Memo") — and the persistent id keeps the image already loaded, so the
+ * fresh node draws without a blink. The raster is rebuilt each call and
+ * uploaded only when it changed (an idle chart uploads nothing). Returns null
+ * when the host refuses the surface, so the caller can fall back to the SVG.
  */
 function surfaceNode(Images, slot, w, h, raster) {
     const st = surfaceSlot(Images, slot, w, h);
@@ -1064,8 +1067,9 @@ function surfaceNode(Images, slot, w, h, raster) {
         // The swapped-in buffer must exist: `last` is null on the first frame.
         st.buf = old ?? new Uint8Array(st.w * st.h * 4);
     }
-    if (!st.node) st.node = ui.surface({ image: st.id, w: st.w, h: st.h, fit: "fill" }, null);
-    return st.node;
+    // Fresh node object per render: the host throws on reusing a node from an
+    // earlier render; the persistent slot id keeps the image already loaded.
+    return ui.surface({ image: st.id, w: st.w, h: st.h, fit: "fill" }, null);
 }
 
 /**
@@ -1126,25 +1130,27 @@ function rateSurfaceNode(Images, args) {
     const st = surfaceSlot(Images, "stats-rate", w, h);
     if (!st) return null;
     st.images = Images;
+    st.args = args;
+    st.g = g;
     if (st.key !== key) {
         // A data event: full raster, and the pinned labels follow the new
         // scale. Sliding is slideRate()'s job, so a render never scrolls.
         st.key = key;
-        st.args = args;
-        st.g = g;
         st.chartNow = args.now;
         st.accum = 0;
         st.pxPerMs = g.pw / ((WINDOW_MINUTES[args.range] ?? 5) * 60_000);
         st.buf.fill(0);
         rateRaster(st.buf, st.w, st.h, g, args.dark);
         Images.UpdateRgba(st.id, st.buf, st.w, st.h);
-        st.node = null;
     }
-    // One node object per model: renders never churn the surface or the text
-    // nodes — the port's equivalent of Solid rewriting attributes on the same
-    // DOM nodes (the Electron version patched path/circle in place per tick).
-    if (!st.node) st.node = rateNode(st, w, h);
-    return st.node;
+    // Fresh node object per render: the host throws on reusing a node from an
+    // earlier render, and the body is rebuilt inside the stats-body view.Memo
+    // anyway. The surface id persists, so the fresh node keeps the same
+    // already-loaded image (no id churn, no blink); slideRate updates those
+    // pixels in place between renders. args/g refresh every render so the
+    // pinned labels track the current window; chartNow/accum stay with the
+    // slide clock's baseline (a render must not rebase the slide).
+    return rateNode(st, w, h);
 }
 
 /** The rate card's node tree: the live surface plus the pinned axis texts. */
@@ -1204,6 +1210,11 @@ function rateKey(g, range) {
     ].join("|");
 }
 
+/** A tick must never move the window more than this many px in one frame:
+ * resuming a stopped clock with a big `dt` would jump the window instead of
+ * sliding it (Rafael, 2026-12-18: the chart "engasga" when it resumes). */
+const SLIDE_MAX_SHIFT_PX = 2;
+
 /**
  * Advance the rate surface by real time WITHOUT a render: the slide clock
  * (stats-body) calls this per tick instead of firing the shared redraw, so a
@@ -1229,6 +1240,17 @@ function slideRate(now) {
     }
     const dt = Math.max(0, now - st.chartNow);
     st.chartNow = now;
+    if (st.accum + dt * st.pxPerMs > SLIDE_MAX_SHIFT_PX) {
+        // Resync: the clock was stopped long enough that scrolling the
+        // accumulated pixels would jump the window. A full raster at the
+        // current window is the geometry the key-change path would draw —
+        // bounded cost, no jump.
+        st.accum = 0;
+        st.buf.fill(0);
+        rateRaster(st.buf, st.w, st.h, g, st.args.dark);
+        st.images.UpdateRgba(st.id, st.buf, st.w, st.h);
+        return true;
+    }
     st.accum += dt * st.pxPerMs;
     const shift = Math.min(st.w - 1, Math.floor(st.accum));
     if (shift < 1) return false;
