@@ -339,7 +339,8 @@ function createPromptView(bundle) {
             obs.busy() ? "1" : "0",
         ].join("|");
 
-        return view.Memo("prompt-view", version, () => buildBody(view, frame));
+        void version; // s8: tracking guard only; Memo wrap removed (pointer-focus killer)
+        return buildBody(view, frame);
     }
 
     /* ---------- body ---------- */
