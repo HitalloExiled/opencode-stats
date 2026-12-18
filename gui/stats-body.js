@@ -336,7 +336,18 @@ function createStatsBody(bundle) {
         task.delay(SLIDE_SECONDS, () => {
             slideArmed = false;
             if (task.signal.aborted) return;
-            if (!anySliding()) return; // nothing to slide: stay stopped until a render re-arms
+            if (!anySliding()) {
+                // One final frame before stopping. The last tick that drew the
+                // newest positive point ran with its dot straddling the plot's
+                // left edge (the point left the window between ticks), and an
+                // idle session never re-renders to clear it — the stranded
+                // frame kept the dot (Rafael, 2026-12-18: "o bug persiste").
+                // The gate just proved no positive point is left in the window,
+                // so this raster — the model key changed, the point left the
+                // visible set — draws the clean idle frame and freezes on it.
+                charts.slideRate(Date.now());
+                return;
+            }
             // Advance the surface in place: no redraw.Fire, so a tick never
             // re-renders the body or churns its nodes (Rafael, 2026-12-18).
             charts.slideRate(Date.now());

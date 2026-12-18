@@ -34,7 +34,22 @@ const charts = req("../gui/charts.js") as {
     rateModel: (args: unknown) => {
         points: { sample: { t: number; value: number; stepID?: string } }[];
     };
+    rateSurfaceNode: (images: unknown, args: unknown) => unknown;
+    rateRaster: (buf: Uint8Array, w: number, h: number, g: unknown, dark: boolean) => void;
+    slideRate: (now: number) => boolean;
 };
+
+function fakeImages() {
+    const uploads: Uint8Array[] = [];
+    return {
+        uploads,
+        CreateSurface: () => 42,
+        UpdateRgba: (_id: number, buf: Uint8Array) => {
+            uploads.push(Uint8Array.from(buf));
+        },
+        Release: () => {},
+    };
+}
 
 test("lastPositiveTime is the max positive time across both drawn sets", () => {
     const sessionSamples = [
@@ -123,4 +138,52 @@ test("rateModel draws a step point the live buffer never received", () => {
     const t0 = now - 60_000;
     expect(charts.hasPointInView(step.t, [], t0, now)).toBe(true);
     expect(charts.hasPointInView(step.t, [], step.t + 1, now)).toBe(false);
+});
+
+test("the stop tick rasterizes the clean window: the exited point's pixels are gone", () => {
+    // The stranded-frame geometry at the flip: the newest positive point
+    // slides to the plot's left edge and leaves the window. The last tick
+    // that drew it ran with the dot straddling the edge, and once the gate
+    // flips the loop stops — an idle session never re-renders, so without a
+    // final raster the frozen frame keeps the dot (Rafael, 2026-12-18:
+    // "o bug persiste"). The stop tick calls slideRate once; the model key
+    // changes (the point left the visible set), so it rasterizes and uploads
+    // the clean window instead of stranding the dot.
+    const now0 = 1_700_000_000_000;
+    const stepT = now0 - 59_000; // 1 s inside the 1 m window at the render
+    const args = {
+        sessionSamples: [{ t: stepT, value: 120, kind: "step", stepID: "s-1" }],
+        liveSamples: [],
+        live: false,
+        range: "1m",
+        width: 400,
+        fmt: { formatRate: (v: number) => String(Math.round(v)), formatClock: () => "00:00" },
+        labels: { avg: "avg" },
+        dark: false,
+        now: now0,
+    };
+    const images = fakeImages();
+    charts.rateSurfaceNode(images, args);
+    expect(images.uploads.length).toBe(1); // the render's frame
+
+    const flip = stepT + 60_000 + 33; // the point just left the window
+    // The last tick before the flip draws the dot straddling the left edge.
+    expect(charts.slideRate(flip - 33)).toBe(true);
+    const stranded = images.uploads[images.uploads.length - 1]!;
+    // The stop tick's final raster: the window without the point.
+    expect(charts.slideRate(flip)).toBe(true);
+    const clean = images.uploads[images.uploads.length - 1]!;
+    expect(clean.length).toBe(stranded.length);
+    // Parity: the clean frame equals a full raster of the flipped window...
+    const g = charts.rateModel({ ...args, now: flip });
+    const ref = new Uint8Array(clean.length);
+    charts.rateRaster(ref, 400, 108, g, false);
+    let refEqual = 0;
+    for (let i = 0; i < ref.length; i++) if (ref[i] === clean[i]) refEqual++;
+    expect(refEqual / ref.length).toBe(1);
+    // ...and it differs from the stranded frame: the dot (and the average
+    // line it kept) cleared.
+    let diff = 0;
+    for (let i = 0; i < stranded.length; i++) if (stranded[i] !== clean[i]) diff++;
+    expect(diff).toBeGreaterThan(0);
 });
