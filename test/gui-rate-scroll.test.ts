@@ -1,18 +1,18 @@
-// Parity test for the incremental rate-chart surface.
+// Parity test for the rate-chart live surface.
 //
-// The slide path (charts.slideRate) scrolls the RGBA buffer left and rasterizes
-// only the uncovered columns; the full raster (rateRaster) rebuilds everything.
-// A scrolled frame must match the full raster, a sub-pixel tick must upload
-// nothing, and renders must build fresh node objects — the host throws when a
-// node from an earlier render is reused — while the surface id persists and an
-// unchanged model uploads nothing.
+// The slide path (charts.slideRate) rasterizes the whole frame at the current
+// window each tick (the buffer is cleared and redrawn, so the dashed grid and
+// average line never accumulate — an earlier incremental scroll blended the
+// previous tick's dashes into the new gaps and merged them). A slid frame must
+// match a full raster, a sub-pixel tick must upload nothing, and renders must
+// build fresh node objects — the host throws when a node from an earlier render
+// is reused — while the surface id persists and an unchanged model uploads
+// nothing.
 //
 // The gui modules require `@opencode/ui`, which only the desktop host provides,
 // so the test stubs it before loading charts.js. The sample data sits inside the
 // window with margins on both edges, so the window filter keeps the visible set
-// identical across slide ticks: the model key does not change and the scroll
-// path is the one actually exercised (an earlier version of this test let the
-// filter drop a point, the key changed, and it compared two full rasters).
+// identical across slide ticks and the model key does not change.
 
 import { test, expect, mock } from "bun:test";
 import { createRequire } from "module";
@@ -96,11 +96,11 @@ test("a slide tick scrolls and matches a full raster; sub-pixel ticks upload not
     expect(images.counters.creates).toBe(1);
     expect(images.uploads.length).toBe(1);
 
-    // One slide tick of exactly 2 px: scroll + strip, one upload.
+    // One slide tick of exactly 2 px: a full raster, one upload.
     expect(charts.slideRate(now + shiftMs)).toBe(true);
     expect(images.uploads.length).toBe(2);
     const scrolled = images.uploads[1]!;
-    // The scroll actually moved pixels (not a no-op frame).
+    // The slide actually moved pixels (not a no-op frame).
     expect(sameBytes(scrolled, images.uploads[0]!)).toBeLessThan(0.999);
 
     const w = g1.w;
@@ -113,7 +113,7 @@ test("a slide tick scrolls and matches a full raster; sub-pixel ticks upload not
     expect(charts.slideRate(now + shiftMs + 0.5 / (g1.pw / 60_000))).toBe(false);
     expect(images.uploads.length).toBe(2);
 
-    // Three one-pixel ticks accumulate into scrolls.
+    // Three one-pixel ticks each raster a full frame.
     for (let i = 1; i <= 3; i++) {
         expect(charts.slideRate(now + shiftMs + (i * 60_000) / g1.pw)).toBe(true);
     }

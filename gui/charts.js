@@ -926,87 +926,6 @@ function rateRaster(buf, w, h, g, dark) {
     }
 }
 
-/** Grid + average line: static under a horizontal scroll (fixed plot coords),
- * so a scrolled tick redraws them full width after shifting — the dash phase
- * must not drift with the curve. */
-function rateStatic(buf, w, h, g, dark) {
-    const p = palette(dark);
-    const grid = hexRgb(p.borderMuted);
-    const muted = hexRgb(p.muted);
-    const x0 = RATE_LEFT;
-    const x1 = w - RATE_RIGHT;
-    for (const ratio of [0, 1]) {
-        const y = RATE_TOP + RATE_PH * (1 - ratio);
-        segment(buf, w, h, x0, y, x1, y, 1, grid, 1, [2, 4]);
-    }
-    if (g.averageY !== undefined) {
-        segment(buf, w, h, x0, g.averageY, x1, g.averageY, 1, muted, 1, [3, 4]);
-    }
-}
-
-/** One plot column of the area fill (window-full only), 12% like the SVG. */
-function rateAreaColumn(buf, w, h, x, g, output) {
-    const bottom = RATE_TOP + RATE_PH;
-    const u = (x - RATE_LEFT) / g.pw;
-    let i = 0;
-    while (i < g.points.length - 2 && g.points[i + 1].x < u) i++;
-    const a = g.points[i];
-    const b = g.points[i + 1] ?? a;
-    const span = b.x - a.x;
-    const t = span > 0 ? Math.min(1, Math.max(0, (u - a.x) / span)) : 0;
-    const yTop = RATE_TOP + (1 - (a.y + (b.y - a.y) * t)) * RATE_PH;
-    for (let y = Math.max(RATE_TOP, Math.ceil(yTop)); y < bottom; y++) {
-        putPx(buf, w, h, x, y, output, 0.12);
-    }
-}
-
-/** The columns a scroll uncovered: area, line and dots for them only. The
- * polyline keeps one point before the strip so the entering segment is drawn. */
-function rateStrip(buf, w, h, g, dark, xStart, xEnd) {
-    const p = palette(dark);
-    const output = hexRgb(p.output);
-    const card = hexRgb(p.card);
-    const { points, stepPoints, windowFull } = g;
-    if (windowFull && points.length > 1) {
-        const lo = Math.max(xStart, RATE_LEFT);
-        const hi = Math.min(xEnd, RATE_LEFT + g.pw);
-        for (let x = lo; x < hi; x++) rateAreaColumn(buf, w, h, x, g, output);
-    }
-    const px = (point) => RATE_LEFT + point.x * g.pw;
-    const py = (point) => RATE_TOP + (1 - point.y) * RATE_PH;
-    let start = 0;
-    while (start < points.length && px(points[start]) < xStart - 4) start++;
-    let end = start;
-    while (end < points.length && px(points[end]) <= xEnd + 4) end++;
-    if (end - start > 1) {
-        polyline(buf, w, h, points.slice(start, end).map((point) => [px(point), py(point)]), 1.8, output, 1);
-    }
-    for (const point of stepPoints) {
-        const x = px(point);
-        if (x < xStart - 3 || x > xEnd + 3) continue;
-        disc(buf, w, h, x, py(point), 2.6, card, 1);
-        disc(buf, w, h, x, py(point), 2.1, output, 1);
-    }
-    if (g.live && g.lastPoint) {
-        const x = px(g.lastPoint);
-        if (x >= xStart - 3 && x <= xEnd + 3) disc(buf, w, h, x, py(g.lastPoint), 2.6, output, 1);
-    }
-}
-
-/** Scroll the surface left by `shift` px: one memmove per row; the uncovered
- * right edge stays transparent (alpha 0), like untouched background. */
-function scrollBuffer(buf, w, h, shift) {
-    const rowBytes = w * 4;
-    const edge = (w - shift) * 4;
-    for (let y = 0; y < h; y++) {
-        const row = y * rowBytes;
-        // Left scroll: columns [shift, w) move to [0, w-shift); the uncovered
-        // right edge stays transparent (alpha 0), like untouched background.
-        buf.copyWithin(row, row + shift * 4, row + rowBytes);
-        buf.fill(0, row + edge, row + rowBytes);
-    }
-}
-
 /**
  * Live surface slots: key -> { id, w, h, buf, last }. One surface per chart.
  */
@@ -1210,11 +1129,6 @@ function rateKey(g, range) {
     ].join("|");
 }
 
-/** A tick must never move the window more than this many px in one frame:
- * resuming a stopped clock with a big `dt` would jump the window instead of
- * sliding it (Rafael, 2026-12-18: the chart "engasga" when it resumes). */
-const SLIDE_MAX_SHIFT_PX = 2;
-
 /**
  * Advance the rate surface by real time WITHOUT a render: the slide clock
  * (stats-body) calls this per tick instead of firing the shared redraw, so a
@@ -1240,29 +1154,21 @@ function slideRate(now) {
     }
     const dt = Math.max(0, now - st.chartNow);
     st.chartNow = now;
-    if (st.accum + dt * st.pxPerMs > SLIDE_MAX_SHIFT_PX) {
-        // Resync: the clock was stopped long enough that scrolling the
-        // accumulated pixels would jump the window. A full raster at the
-        // current window is the geometry the key-change path would draw —
-        // bounded cost, no jump.
-        st.accum = 0;
-        st.buf.fill(0);
-        rateRaster(st.buf, st.w, st.h, g, st.args.dark);
-        st.images.UpdateRgba(st.id, st.buf, st.w, st.h);
-        return true;
-    }
     st.accum += dt * st.pxPerMs;
-    const shift = Math.min(st.w - 1, Math.floor(st.accum));
-    if (shift < 1) return false;
-    st.accum -= shift;
-    // Left scroll of the pixels, static grid/average line redrawn full width
-    // (the dash phase must not drift), and only the uncovered right columns
-    // rasterized — area, line and dots in CURRENT window coords, so they line
-    // up with the scrolled pixels (Rafael, 2026-12-18: rebuilding the whole
-    // raster per tick was the expensive part).
-    scrollBuffer(st.buf, st.w, st.h, shift);
-    rateStatic(st.buf, st.w, st.h, g, st.args.dark);
-    rateStrip(st.buf, st.w, st.h, g, st.args.dark, st.w - shift, st.w);
+    if (st.accum < 1) return false; // less than one pixel of slide: upload nothing
+    st.accum = 0;
+    // Full raster at the current window. An earlier incremental path scrolled
+    // the buffer and redrew the static grid/average dashes at fixed positions
+    // on top, but `putPx` blends and the dash gaps were never cleared — the
+    // previous tick's dashes landed inside the new tick's gaps and accumulated
+    // until the dotted lines merged into solid ones (Rafael, 2026-12-18: "as
+    // linhas pontilhadas chegam a se unir" / "sobreposição acumulada"). Clearing
+    // and redrawing the whole frame every tick keeps the dashes crisp and the
+    // curve on top; the raster is ~0.34 ms (note #413), cheap per tick, and a
+    // stopped clock resuming with a large `dt` just redraws the current window —
+    // no jump, no resync needed.
+    st.buf.fill(0);
+    rateRaster(st.buf, st.w, st.h, g, st.args.dark);
     st.images.UpdateRgba(st.id, st.buf, st.w, st.h);
     return true;
 }
