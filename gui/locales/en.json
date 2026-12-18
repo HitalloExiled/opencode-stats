@@ -6,8 +6,6 @@
   "command.toggle.description": "Pauses or resumes metrics and system prompt capture",
   "command.toggle.disable.title": "Disable observability",
   "command.toggle.enable.title": "Enable observability",
-  "header.open": "Open Statistics",
-  "header.tools": "tools",
   "observability.disable": "Disable observability",
   "observability.enable": "Enable observability",
   "observability.start": "Start",

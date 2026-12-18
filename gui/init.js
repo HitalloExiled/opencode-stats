@@ -1,9 +1,13 @@
-// Stats window half (Psychoscript): the side panel (stats + prompt tabs),
-// three palette commands and the session header strip. The legacy panel
-// registered two session.panel menu items alongside it; the new contract
-// drops them — the panel's own launcher (AddPanel, `launcher` defaults to
-// true) is the + menu and New tab entry, so a menu item alongside it would
-// show the panel twice.
+// Stats window half (Psychoscript): the side panel (stats + prompt tabs) and
+// three palette commands. The legacy panel registered two session.panel menu
+// items alongside it; the new contract drops them — the panel's own launcher
+// (AddPanel, `launcher` defaults to true) is the + menu and New tab entry, so
+// a menu item alongside it would show the panel twice.
+//
+// The legacy session header strip (the tok/s pill) is NOT ported: Rune places
+// the session.header slot away from the legacy spot (it rendered twice in the
+// window, clipped) and the icon catalog does not resolve bolt/clock/brain/
+// terminal (FOLDER fallback). Rafael decided to drop the strip (2026-12-18).
 //
 // Static-title contributions (commands, panel) are re-registered on locale
 // change (withdraw + re-add, the official pattern). The toggle command's
@@ -18,7 +22,6 @@ const { createLiveStore } = require("./live-store");
 const { createFormat } = require("./format");
 const { createStatsBody } = require("./stats-body");
 const { createPromptView } = require("./prompt-view");
-const { createHeaderSlot } = require("./header-slot");
 
 module.exports = plugin.defineWindow((ctx) => {
     const { Sessions, Server, Layout, I18n, Toast } = ctx.services;
@@ -39,9 +42,9 @@ module.exports = plugin.defineWindow((ctx) => {
 
     /* ---------- shared state ---------- */
 
-    // One redraw signal drives every view (the stats body, the prompt tab and
-    // the header strip). The observability switch fires it through a proxy
-    // that also refreshes the reactive toggle command title.
+    // One redraw signal drives every view (the stats body and the prompt tab).
+    // The observability switch fires it through a proxy that also refreshes
+    // the reactive toggle command title.
     const redraw = ctx.CreateSignal();
     const obsSignal = {
         Fire: () => {
@@ -58,7 +61,6 @@ module.exports = plugin.defineWindow((ctx) => {
 
     const statsBody = createStatsBody({ ctx, liveStore, settings, obs, rpc, fmt, redraw });
     const promptView = createPromptView({ ctx, obs, rpc, fmt, redraw });
-    const headerSlot = createHeaderSlot({ ctx, liveStore, obs, fmt, redraw });
 
     // A selection changed in this window or another: redraw the panels.
     settings.sig.Connect(() => redraw.Fire());
@@ -174,13 +176,6 @@ module.exports = plugin.defineWindow((ctx) => {
 
     registerCommands();
     registerPanel();
-
-    ctx.AddSlot({
-        id: "header-strip",
-        at: "session.header",
-        order: 40,
-        render: (view, props) => headerSlot.render(view, props),
-    });
 
     I18n.Changed.Connect(() => {
         registerCommands();
