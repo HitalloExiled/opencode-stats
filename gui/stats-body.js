@@ -683,9 +683,11 @@ function createStatsBody(bundle) {
             handlers: {
                 toggle: () => toggleHeader(sessionId, scope),
                 refresh: () => {
+                    // No redraw.Fire(): the refetch bumps the generations and
+                    // rebuilds once when data lands; an extra immediate rebuild
+                    // re-composites every chart layer for a frame (flicker).
                     state.fullVersion++;
                     state.refreshing = true;
-                    redraw.Fire();
                 },
                 setRange: (range) => settings.setRange(range),
                 setContextWindow: (size) => settings.setContextWindow(size),
@@ -777,7 +779,10 @@ function createStatsBody(bundle) {
         if (frame.state.error) {
             children.push(errorBox(`${T("stats.historyError")}: ${frame.state.error}`));
         }
-        if (frame.state.refreshing) {
+        // Only blank-out on the first load / when there is nothing to show:
+        // a refresh must keep the current charts on screen (a refresh that
+        // swaps in a loading row and rebuilds every chart layer flickers).
+        if (frame.state.refreshing && frame.empty) {
             children.push(loadingRow(T("stats.loading")));
         }
         if (frame.empty) {
