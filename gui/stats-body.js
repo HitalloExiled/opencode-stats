@@ -1102,7 +1102,7 @@ function createStatsBody(bundle) {
             dark: frame.dark,
         });
 
-        const children = [cardHead(T("stats.contextCard"), null, headRight), charts.chartCanvas(Images, ctxSvg, ctxW, CONTEXT_H, null)];
+        const children = [cardHead(T("stats.contextCard"), null, headRight), charts.chartCanvas(Images, ctxSvg, ctxW, CONTEXT_H, null, frame.dark)];
 
         if (frame.tokenParts.hasRequest) {
             children.push(contextBlock(view, frame));
@@ -1164,7 +1164,7 @@ function createStatsBody(bundle) {
 
         const blockChildren = [
             ui.row({ w: "full", gap: 5, align: "end" }, headChildren),
-            charts.chartCanvas(Images, barSvg, barW, CONTEXT_BAR_H, null),
+            charts.chartCanvas(Images, barSvg, barW, CONTEXT_BAR_H, null, frame.dark),
             ui.row({ w: "full", gap: 8, wrap: true }, legend),
         ];
 
@@ -1322,7 +1322,7 @@ function createStatsBody(bundle) {
 
         return ui.col({ w: "full", gap: 6 }, [
             kpi,
-            charts.chartCanvas(Images, costSvg, costW, COST_H, null),
+            charts.chartCanvas(Images, costSvg, costW, COST_H, null, frame.dark),
             footer,
             ui.text(T("stats.costNote"), { size: 10, color: "text-faint", wrap: true }),
         ]);

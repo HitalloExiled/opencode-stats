@@ -1234,29 +1234,49 @@ function svgAttrs(attrs) {
     return at;
 }
 
-function styleOf(at) {
+/**
+ * Canvas ignores fill-opacity and opacity on FILLS (probe s7-probe4: a
+ * fillOpacity/opacity 0.15 fill renders fully opaque), so a translucent fill
+ * is baked into an opaque color blended over the card background; `opacity`
+ * still dims a stroke-only shape (probe s5-probe3).
+ * @param {Record<string,string>} at SVG attributes
+ * @param {string} card the card background hex the fill sits on
+ */
+function styleOf(at, card) {
     const style = {};
-    if (at.stroke !== undefined && at.stroke !== "none") style.stroke = at.stroke;
+    const stroke = at.stroke !== undefined && at.stroke !== "none" ? at.stroke : undefined;
+    const fillAttr = at.fill !== undefined && at.fill !== "none" ? at.fill : undefined;
+    const fillOpacity = Number(at["fill-opacity"]);
+    const opacity = Number(at.opacity);
+    const hasFill = fillAttr !== undefined;
+    const hasStroke = stroke !== undefined;
+    // fill transparency: bake the blend (fill-opacity, or a fill-only opacity).
+    let fill = fillAttr;
+    const alpha = Number.isFinite(fillOpacity) ? fillOpacity : Number.isFinite(opacity) && hasFill && !hasStroke ? opacity : Number.NaN;
+    if (hasFill && Number.isFinite(alpha) && fill.startsWith("#")) fill = mix(fill, card, alpha);
+    if (stroke !== undefined) style.stroke = stroke;
     if (at["stroke-width"] !== undefined && Number.isFinite(Number(at["stroke-width"]))) style.strokeWidth = Number(at["stroke-width"]);
-    if (at.fill !== undefined && at.fill !== "none") style.fill = at.fill;
+    if (fill !== undefined) style.fill = fill;
     if (at["stroke-dasharray"] !== undefined) {
         const parts = at["stroke-dasharray"].trim().split(/\s+/).map(Number).filter((n) => Number.isFinite(n));
         if (parts.length >= 2) style.dash = parts;
     }
     if (at["stroke-opacity"] !== undefined && Number.isFinite(Number(at["stroke-opacity"]))) style.opacity = Number(at["stroke-opacity"]);
+    else if (Number.isFinite(opacity) && hasStroke && !hasFill) style.opacity = opacity;
     if (at["stroke-linecap"] !== undefined) style.cap = at["stroke-linecap"];
     return style;
 }
 
 /** Every self-closing path/line/circle/rect the builders emit, as shapes. */
-function svgToShapes(svg) {
+function svgToShapes(svg, dark) {
     if (typeof svg !== "string" || svg.indexOf("<") === -1) return [];
+    const card = palette(dark).card;
     const shapes = [];
     const re = /<(path|line|circle|rect)\s([^>]*?)\/>/g;
     let m;
     while ((m = re.exec(svg)) !== null) {
         const at = svgAttrs(m[2]);
-        const style = styleOf(at);
+        const style = styleOf(at, card);
         if (m[1] === "path") {
             if (at.d !== undefined) shapes.push({ kind: "path", d: at.d, ...style });
         } else if (m[1] === "line") {
@@ -1297,9 +1317,12 @@ const CANVAS_SHAPE_CAP = 2048;
  * the SVG image as fallback when the host refuses the canvas (contract
  * < 1.22) or the shape list is empty / over the cap.
  */
-function chartCanvas(Images, svg, w, h, fallback) {
-    const shapes = svgToShapes(svg);
-    if (shapes.length > 0 && shapes.length <= CANVAS_SHAPE_CAP) {
+function chartCanvas(Images, svg, w, h, fallback, dark) {
+    const shapes = svgToShapes(svg, dark);
+    // Gradient/pattern fills (url(#…)) have no canvas equivalent; keep the
+    // faithful SVG image for those charts instead of a broken canvas.
+    const hasPaintRef = shapes.some((s) => typeof s.fill === "string" && s.fill.startsWith("url("));
+    if (!hasPaintRef && shapes.length > 0 && shapes.length <= CANVAS_SHAPE_CAP) {
         try {
             return ui.canvas({ w, h, viewBox: [w, h], shapes }, fallback ?? null);
         } catch {

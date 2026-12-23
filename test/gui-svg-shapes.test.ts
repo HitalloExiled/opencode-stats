@@ -33,8 +33,9 @@ mock.module("@opencode/ui", () => stubUi);
 
 const req = createRequire(import.meta.url);
 const charts = req("../gui/charts.js") as {
-    svgToShapes: (svg: string) => Array<Record<string, unknown>>;
-    chartCanvas: (images: unknown, svg: string, w: number, h: number, fallback: unknown) => unknown;
+    svgToShapes: (svg: string, dark?: boolean) => Array<Record<string, unknown>>;
+    chartCanvas: (images: unknown, svg: string, w: number, h: number, fallback: unknown, dark?: boolean) => unknown;
+    mix: (a: string, b: string, pct: number) => string;
 };
 
 function fakeImages() {
@@ -98,4 +99,29 @@ test("chartCanvas falls back over the shape cap", () => {
     const images = fakeImages();
     const node = charts.chartCanvas(images, many, 40, 20, null);
     expect(node).toMatchObject({ kind: "image" });
+});
+
+// Canvas ignores fill-opacity/opacity on fills (probe s7-probe4), so the
+// converter bakes the transparency into an opaque blend over the card bg.
+test("svgToShapes bakes fill-opacity into an opaque blend over the card", () => {
+    const shapes = charts.svgToShapes('<path d="M 0 0 H 4" fill="#4b7cc9" fill-opacity="0.12"/>', false);
+    expect(shapes[0].fill).toBe(charts.mix("#4b7cc9", "#f2f2f2", 0.12));
+    expect(shapes[0]).not.toHaveProperty("fillOpacity");
+});
+
+test("svgToShapes bakes a fill-only opacity and keeps stroke opacity", () => {
+    const fillOnly = charts.svgToShapes('<rect x="0" y="0" width="2" height="2" fill="#eeeeee" opacity="0.5"/>', false);
+    expect(fillOnly[0].fill).toBe(charts.mix("#eeeeee", "#f2f2f2", 0.5));
+    expect(fillOnly[0]).not.toHaveProperty("opacity");
+    const strokeOnly = charts.svgToShapes('<line x1="0" y1="0" x2="4" y2="4" stroke="#dfdfdf" opacity="0.7"/>', false);
+    expect(strokeOnly[0].opacity).toBe(0.7);
+    expect(strokeOnly[0]).not.toHaveProperty("fill");
+});
+
+test("chartCanvas falls back to the image for url(#…) gradient/pattern fills", () => {
+    canvasThrows = false;
+    const images = fakeImages();
+    const node = charts.chartCanvas(images, '<path d="M 0 0 H 4" fill="url(#cost-area)"/>', 40, 20, null);
+    expect(node).toMatchObject({ kind: "image" });
+    expect(images.ids).toHaveLength(1);
 });
