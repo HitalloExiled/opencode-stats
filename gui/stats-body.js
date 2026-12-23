@@ -28,6 +28,12 @@ const COST_RELOAD_SECONDS = 60;
 /** Chart inset: the panel pads 12 each side, the card pads 10 each side. */
 const CHART_INSET = 44;
 
+// TEMPORARY flicker trace: logs every render and every memo build with the
+// context snapshot, so a stale one-frame body (render without a matching
+// build) is identifiable in the host log. Remove once the cause is pinned.
+const TRACE = true;
+let traceN = 0;
+
 /** Displayed chart sizes (the legacy viewBox geometry). */
 const GAUGE_W = 120;
 const GAUGE_H = 75;
@@ -717,7 +723,17 @@ function createStatsBody(bundle) {
             msgRes ? msgRes.generation : "",
         ].join("|");
 
-        return view.Memo("stats-body", version, () => buildBody(view, frame));
+        if (TRACE) {
+            traceN += 1;
+            console.log(
+                `[stats-trace] #${traceN} render v=${version} acc=${frame.contextAccumulated} pts=${frame.contextSeries.length}` +
+                    ` full=${state.full.length} msgGen=${msgRes ? msgRes.generation : "-"} ctxGen=${ctxRes ? ctxRes.generation : "-"}`,
+            );
+        }
+        return view.Memo("stats-body", version, () => {
+            if (TRACE) console.log(`[stats-trace] #${traceN} build acc=${frame.contextAccumulated} pts=${frame.contextSeries.length}`);
+            return buildBody(view, frame);
+        });
     }
 
     /* ---------- body ---------- */
