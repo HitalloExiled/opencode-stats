@@ -4,6 +4,14 @@
  */
 
 import { describe, expect, test } from "bun:test";
+import { createRequire } from "module";
+
+const requireGui = createRequire(import.meta.url);
+// The GUI call site binds the 0-100 percentOf scale to the locale formatter;
+// pin that combination so a raw fraction can never sneak back into the KPI.
+const guiPure = requireGui("../gui/pure.js");
+const { createFormat } = requireGui("../gui/format.js");
+const guiFmt = createFormat({ Locale: () => ({ id: "en", tag: "en-US" }) });
 
 import {
   averageDailyCost,
@@ -459,6 +467,17 @@ describe("gatewayCycle", () => {
     expect(gatewayCycle(undefined, 100)).toBeUndefined();
     expect(gatewayCycle(Number.NaN, 100)).toBeUndefined();
     expect(gatewayCycle(-1, 100)).toBeUndefined();
+  });
+});
+
+describe("cost KPI percent (GUI call-site contract)", () => {
+  test("the KPI and the average line use percentOf (0-100), not the raw fraction", () => {
+    // $95.14 of $100.00 must read 95%, not 1%: the fraction through the
+    // 0-100 formatter rounded to "1%" (the stuck-percent bug).
+    expect(guiFmt.formatPercent(guiPure.cost.percentOf(95.14, 100))).toBe("95%");
+    expect(guiFmt.formatPercent(guiPure.cost.percentOf(0, 100))).toBe("0%");
+    // Regression guard: the raw fraction is what broke it.
+    expect(guiFmt.formatPercent(95.14 / 100)).toBe("1%");
   });
 });
 

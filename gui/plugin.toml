@@ -2,7 +2,7 @@
 id = "stats"
 name = "Statistics"
 version = "0.1.0"
-contract = "1.21"
+contract = "1.22"
 description = "Live tok/s gauge, rate history, context growth and API spend: statistics panel and system prompt tab"
 capabilities = ["server-write", "workspace-write"]
 

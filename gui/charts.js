@@ -1214,7 +1214,104 @@ function slideRate(now) {
     return true;
 }
 
+/* ---------- SVG -> canvas shapes (blink-free vector path) ---------- */
+
+/**
+ * Convert the generated chart SVG markup into `ui.canvas` shapes. The host
+ * fades in fresh ImageIds, and `chartImage` allocates one per changed string —
+ * that fade is the flicker. Canvas draws the same geometry GPU-side with no
+ * image id, so an update redraws in place. Kinds confirmed on desktop 2.6.7
+ * (probes s5-probe2/s5-probe3): path (d/stroke/strokeWidth/fill/dash/opacity/
+ * cap), circle (center/radius), polygon (points/fill/stroke); line/polyline/
+ * roundedRect render nothing with the guessed fields, so lines and rects
+ * become paths.
+ */
+function svgAttrs(attrs) {
+    const at = {};
+    const re = /([\w-]+)="([^"]*)"/g;
+    let m;
+    while ((m = re.exec(attrs)) !== null) at[m[1]] = m[2];
+    return at;
+}
+
+function styleOf(at) {
+    const style = {};
+    if (at.stroke !== undefined && at.stroke !== "none") style.stroke = at.stroke;
+    if (at["stroke-width"] !== undefined && Number.isFinite(Number(at["stroke-width"]))) style.strokeWidth = Number(at["stroke-width"]);
+    if (at.fill !== undefined && at.fill !== "none") style.fill = at.fill;
+    if (at["stroke-dasharray"] !== undefined) {
+        const parts = at["stroke-dasharray"].trim().split(/\s+/).map(Number).filter((n) => Number.isFinite(n));
+        if (parts.length >= 2) style.dash = parts;
+    }
+    if (at["stroke-opacity"] !== undefined && Number.isFinite(Number(at["stroke-opacity"]))) style.opacity = Number(at["stroke-opacity"]);
+    if (at["stroke-linecap"] !== undefined) style.cap = at["stroke-linecap"];
+    return style;
+}
+
+/** Every self-closing path/line/circle/rect the builders emit, as shapes. */
+function svgToShapes(svg) {
+    if (typeof svg !== "string" || svg.indexOf("<") === -1) return [];
+    const shapes = [];
+    const re = /<(path|line|circle|rect)\s([^>]*?)\/>/g;
+    let m;
+    while ((m = re.exec(svg)) !== null) {
+        const at = svgAttrs(m[2]);
+        const style = styleOf(at);
+        if (m[1] === "path") {
+            if (at.d !== undefined) shapes.push({ kind: "path", d: at.d, ...style });
+        } else if (m[1] === "line") {
+            const x1 = Number(at.x1);
+            const y1 = Number(at.y1);
+            const x2 = Number(at.x2);
+            const y2 = Number(at.y2);
+            if ([x1, y1, x2, y2].every(Number.isFinite)) {
+                shapes.push({ kind: "path", d: `M ${x1} ${y1} L ${x2} ${y2}`, ...style });
+            }
+        } else if (m[1] === "circle") {
+            const cx = Number(at.cx);
+            const cy = Number(at.cy);
+            const r = Number(at.r);
+            if ([cx, cy, r].every(Number.isFinite)) shapes.push({ kind: "circle", center: [cx, cy], radius: r, ...style });
+        } else {
+            const x = Number(at.x);
+            const y = Number(at.y);
+            const w = Number(at.width);
+            const h = Number(at.height);
+            if ([x, y, w, h].every(Number.isFinite)) {
+                shapes.push({
+                    kind: "path",
+                    d: `M ${x} ${y} L ${x + w} ${y} L ${x + w} ${y + h} L ${x} ${y + h} Z`,
+                    ...style,
+                });
+            }
+        }
+    }
+    return shapes;
+}
+
+/** The canvas shape cap (docs, contract 1.22): beyond it the image path wins. */
+const CANVAS_SHAPE_CAP = 2048;
+
+/**
+ * The blink-free mount: canvas first (in-place GPU draw, no ImageId churn),
+ * the SVG image as fallback when the host refuses the canvas (contract
+ * < 1.22) or the shape list is empty / over the cap.
+ */
+function chartCanvas(Images, svg, w, h, fallback) {
+    const shapes = svgToShapes(svg);
+    if (shapes.length > 0 && shapes.length <= CANVAS_SHAPE_CAP) {
+        try {
+            return ui.canvas({ w, h, viewBox: [w, h], shapes }, fallback ?? null);
+        } catch {
+            /* host without ui.canvas: fall through to the image path */
+        }
+    }
+    return chartImage(Images, svg, w, h, fallback);
+}
+
 module.exports = {
+    svgToShapes,
+    chartCanvas,
     palette,
     mix,
     costBlends,

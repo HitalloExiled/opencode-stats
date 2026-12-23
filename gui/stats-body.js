@@ -17,7 +17,7 @@
 
 const ui = require("@opencode/ui");
 const charts = require("./charts");
-const { metrics, history } = require("./pure");
+const { metrics, history, cost } = require("./pure");
 const { messagePath } = require("./live-store");
 const { rpcErrorMessage } = require("./rpc");
 const { RANGES } = require("./settings");
@@ -1102,7 +1102,7 @@ function createStatsBody(bundle) {
             dark: frame.dark,
         });
 
-        const children = [cardHead(T("stats.contextCard"), null, headRight), charts.chartImage(Images, ctxSvg, ctxW, CONTEXT_H, null)];
+        const children = [cardHead(T("stats.contextCard"), null, headRight), charts.chartCanvas(Images, ctxSvg, ctxW, CONTEXT_H, null)];
 
         if (frame.tokenParts.hasRequest) {
             children.push(contextBlock(view, frame));
@@ -1164,7 +1164,7 @@ function createStatsBody(bundle) {
 
         const blockChildren = [
             ui.row({ w: "full", gap: 5, align: "end" }, headChildren),
-            charts.chartImage(Images, barSvg, barW, CONTEXT_BAR_H, null),
+            charts.chartCanvas(Images, barSvg, barW, CONTEXT_BAR_H, null),
             ui.row({ w: "full", gap: 8, wrap: true }, legend),
         ];
 
@@ -1248,7 +1248,7 @@ function createStatsBody(bundle) {
     function costBody(view, frame, model, width) {
         const currentLabel =
             model.budget !== undefined
-                ? fmt.formatPercent(model.current / model.budget)
+                ? fmt.formatPercent(cost.percentOf(model.current, model.budget))
                 : fmt.formatCost(model.current);
         const limitMeta =
             model.budget !== undefined
@@ -1278,7 +1278,7 @@ function createStatsBody(bundle) {
 
         const averageLabel =
             model.budget !== undefined
-                ? T("stats.costAverageLine", { value: fmt.formatPercent(model.average / model.budget) })
+                ? T("stats.costAverageLine", { value: fmt.formatPercent(cost.percentOf(model.average, model.budget)) })
                 : T("stats.costAverageLine", { value: fmt.formatCost(model.average) });
         const averageText = model.hasRate
             ? averageLabel
@@ -1322,7 +1322,7 @@ function createStatsBody(bundle) {
 
         return ui.col({ w: "full", gap: 6 }, [
             kpi,
-            charts.chartImage(Images, costSvg, costW, COST_H, null),
+            charts.chartCanvas(Images, costSvg, costW, COST_H, null),
             footer,
             ui.text(T("stats.costNote"), { size: 10, color: "text-faint", wrap: true }),
         ]);
