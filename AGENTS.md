@@ -278,6 +278,16 @@ classificado; documente isso se for adicionar um fallback.
   desativado com o botão de reativar, a faixa do cabeçalho some e a aba do
   prompt não chama a RPC. O sampler de ~3 Hz, o fetch de `session.context` e o
   ponto exato do passo só rodam com ela ligada e com o documento visível.
+- **Barramento de eventos e plugins remotos**: o `createLiveStore` assina os
+  eventos `session.` com fallback em degraus (`server: "*"` → servidor ativo,
+  opção omitida → sem barramento). Plugin **remoto** não pode assinar eventos de
+  outro servidor: o host lança `Remote plugin cannot subscribe to events from
+  another server` na carga e mata todas as contribuições (menu, comandos,
+  painel) — foi o que fez o Statistics sumir do menu num app conectado a um
+  serviço remoto (relato 2026-12-24). O fallback mantém a GUI viva quando a
+  sessão roteada está em outro servidor; a degradação é perder os chars de
+  reasoning de sessões em outros servidores (os ticks de leitura continuam
+  amostrando).
 - O ring buffer de tok/s guarda 1024 amostras (~5,5 min a 333 ms) e **atravessa
   turnos**: um turno novo reseta o tracker e o `finalizedStep`, mas mantém o
   buffer, então as janelas 1m/3m/5m continuam mostrando a curva do turno

@@ -105,8 +105,14 @@ function createLiveStore({ Sessions, Server, obs, sig }) {
     // The event bus carries `session.reasoning.delta` while it streams: keep a
     // per-message char count per session and let the tracker add what the read
     // misses. Sessions the window never tracked get no entry and sample as
-    // before; `server: "*"` keeps every connected server's deltas flowing.
-    Server.OnEvent("session.", { server: "*" }).Connect((event) => {
+    // before. `server: "*"` keeps every connected server's deltas flowing, but
+    // a REMOTE plugin may not subscribe to other servers — the host throws
+    // "Remote plugin cannot subscribe to events from another server" at load
+    // and kills every contribution (menu, commands, panel). Degrade instead:
+    // try "*", then the window's active server (omitted option), then no bus
+    // at all — the tick reads still sample, only reasoning-phase chars are
+    // missed for sessions on other servers.
+    const onReasoningDelta = (event) => {
         if (event.type !== "session.reasoning.delta") return;
         const data = event.data;
         const entry = data && data.assistantMessageID ? store.get(data.sessionID) : null;
@@ -116,7 +122,15 @@ function createLiveStore({ Sessions, Server, obs, sig }) {
             id,
             (entry.state.reasoning.get(id) ?? 0) + String(data.delta ?? "").length,
         );
-    });
+    };
+    for (const opts of [{ server: "*" }, undefined]) {
+        try {
+            Server.OnEvent("session.", opts).Connect(onReasoningDelta);
+            break;
+        } catch {
+            // remote plugin: try the next (narrower) subscription
+        }
+    }
 
     function entryFor(sessionId, serverId) {
         let entry = store.get(sessionId);
