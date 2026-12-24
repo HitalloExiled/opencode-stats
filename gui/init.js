@@ -160,11 +160,16 @@ module.exports = plugin.defineWindow((ctx) => {
     // with the tab already open, while launcher-listed panels (notes/plans/
     // memory) drop out. The contract hides them: `when` gates the + menu list
     // and `opened` gates the New tab view, both per session, evaluated by the
-    // host when the menu is built. Instance tab keys are `<plugin>:<instance>`
-    // (contract: AddPanel `list`), read from the session's stored tabs.
+    // host when the menu is built.
+    //
+    // The gate reads the LIVE strip state (PanelState), not the persisted key
+    // list: a stale stored strip (host restarts, tabs closed in another
+    // window) kept the + menu entry hidden while no tab was visible (Rafael,
+    // 2026-12-24). PanelState tells whether the tab is in the session's strip
+    // right now: "closed" | "listed" | "selected" | "visible".
     function instanceOpen(sessionId, instance) {
-        const keys = Layout.StoredPanels(sessionId) ?? [];
-        return keys.includes(`stats:${instance}`);
+        const state = Layout.PanelState(`stats:${instance}`, sessionId);
+        return state != null && state !== "closed";
     }
 
     function registerMenuItems() {
