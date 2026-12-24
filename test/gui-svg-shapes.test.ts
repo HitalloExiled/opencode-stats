@@ -125,3 +125,29 @@ test("chartCanvas falls back to the image for url(#…) gradient/pattern fills",
     expect(node).toMatchObject({ kind: "image" });
     expect(images.ids).toHaveLength(1);
 });
+
+// The context chart wraps its plot in <g transform="translate(CTX_LEFT CTX_TOP)">
+// while the axis grid lives outside the group. The canvas has no per-shape
+// transform, so the converter must bake the group offset into the shapes inside
+// it — otherwise the plot lands offset from the gridlines (the misaligned chart).
+test("svgToShapes bakes a <g transform=translate> offset and restores it after </g>", () => {
+    const svg =
+        '<svg viewBox="0 0 100 50">' +
+        '<line x1="1" y1="2" x2="3" y2="4" stroke="#aaa"/>' +
+        '<g transform="translate(34 10)">' +
+        '<path d="M0 0 L10 20" stroke="#111"/>' +
+        '<circle cx="5" cy="6" r="2" fill="#def" stroke="none"/>' +
+        "</g>" +
+        '<line x1="1" y1="2" x2="3" y2="4" stroke="#bbb"/>' +
+        "</svg>";
+    const shapes = charts.svgToShapes(svg);
+    expect(shapes).toHaveLength(4);
+    // Before the group: unchanged.
+    expect(shapes[0]!.d).toBe("M 1 2 L 3 4");
+    // Inside the group: path offset by (34, 10) -> M34 10 L44 30.
+    expect(shapes[1]!.d).toBe("M34 10 L44 30");
+    // Inside the group: circle offset -> center (5+34, 6+10).
+    expect(shapes[2]!.center).toEqual([39, 16]);
+    // After </g>: offset popped, unchanged.
+    expect(shapes[3]!.d).toBe("M 1 2 L 3 4");
+});

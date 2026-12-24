@@ -1268,33 +1268,81 @@
     }
 
     /** Every self-closing path/line/circle/rect the builders emit, as shapes. */
+    /**
+     * Offset the absolute coordinates of an SVG path `d` (M/L commands). The
+     * canvas has no per-shape transform, so a `<g transform="translate(x y)">`
+     * offset is baked into each shape instead of applied by a renderer.
+     */
+    function offsetPathD(d: string, dx: number, dy: number): string {
+        if (dx === 0 && dy === 0) return d;
+        return d.replace(
+            /([ML])\s*(-?\d+(?:\.\d+)?)[\s,]+(-?\d+(?:\.\d+)?)/g,
+            (_all, cmd: string, xs: string, ys: string) => {
+                const x = Math.round((Number(xs) + dx) * 1000) / 1000;
+                const y = Math.round((Number(ys) + dy) * 1000) / 1000;
+                return `${cmd}${x} ${y}`;
+            },
+        );
+    }
+
     function svgToShapes(svg: string, dark: boolean): any[] {
         if (typeof svg !== "string" || svg.indexOf("<") === -1) return [];
         const card = palette(dark).card;
         const shapes: any[] = [];
-        const re = /<(path|line|circle|rect)\s([^>]*?)\/>/g;
+        // `<g transform="translate(x y)">` wraps the plot while the axis grid
+        // lives outside it; the canvas draws shapes in absolute coords, so track
+        // the group offset and bake it into every shape inside (otherwise the
+        // plot lands offset from the gridlines — the misaligned context chart).
+        const stack: Array<[number, number]> = [];
+        let dx = 0;
+        let dy = 0;
+        const re = /<(\/)?(g|path|line|circle|rect)\b([^>]*?)(\/)?>/g;
         let m: RegExpExecArray | null;
         while ((m = re.exec(svg)) !== null) {
-            const at = svgAttrs(m[2] as string);
+            const closing = m[1] === "/";
+            const tag = m[2] as string;
+            const attrs = m[3] ?? "";
+            if (closing) {
+                if (tag === "g") {
+                    const popped = stack.pop();
+                    if (popped) {
+                        dx -= popped[0];
+                        dy -= popped[1];
+                    }
+                }
+                continue;
+            }
+            if (tag === "g") {
+                const t = /translate\(\s*(-?\d+(?:\.\d+)?)[\s,]+(-?\d+(?:\.\d+)?)[\s,]*\)/.exec(attrs);
+                if (t) {
+                    const ox = Number(t[1]);
+                    const oy = Number(t[2]);
+                    stack.push([ox, oy]);
+                    dx += ox;
+                    dy += oy;
+                }
+                continue;
+            }
+            const at = svgAttrs(attrs);
             const style = styleOf(at, card);
-            if (m[1] === "path") {
-                if (at["d"] !== undefined) shapes.push({ kind: "path", d: at["d"], ...style });
-            } else if (m[1] === "line") {
-                const x1 = Number(at["x1"]);
-                const y1 = Number(at["y1"]);
-                const x2 = Number(at["x2"]);
-                const y2 = Number(at["y2"]);
+            if (tag === "path") {
+                if (at["d"] !== undefined) shapes.push({ kind: "path", d: offsetPathD(at["d"] as string, dx, dy), ...style });
+            } else if (tag === "line") {
+                const x1 = Number(at["x1"]) + dx;
+                const y1 = Number(at["y1"]) + dy;
+                const x2 = Number(at["x2"]) + dx;
+                const y2 = Number(at["y2"]) + dy;
                 if ([x1, y1, x2, y2].every(Number.isFinite)) {
                     shapes.push({ kind: "path", d: `M ${x1} ${y1} L ${x2} ${y2}`, ...style });
                 }
-            } else if (m[1] === "circle") {
-                const cx = Number(at["cx"]);
-                const cy = Number(at["cy"]);
+            } else if (tag === "circle") {
+                const cx = Number(at["cx"]) + dx;
+                const cy = Number(at["cy"]) + dy;
                 const r = Number(at["r"]);
                 if ([cx, cy, r].every(Number.isFinite)) shapes.push({ kind: "circle", center: [cx, cy], radius: r, ...style });
             } else {
-                const x = Number(at["x"]);
-                const y = Number(at["y"]);
+                const x = Number(at["x"]) + dx;
+                const y = Number(at["y"]) + dy;
                 const w = Number(at["width"]);
                 const h = Number(at["height"]);
                 if ([x, y, w, h].every(Number.isFinite)) {
