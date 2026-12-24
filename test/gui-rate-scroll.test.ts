@@ -30,7 +30,7 @@ mock.module("@opencode/ui", () => stubUi);
 
 const req = createRequire(import.meta.url);
 
-const charts = req("../gui/charts.js") as {
+const charts = req("../gui/charts.ts") as {
     rateModel: (args: unknown) => { w: number; pw: number };
     rateRaster: (buf: Uint8Array, w: number, h: number, g: unknown, dark: boolean) => void;
     rateSurfaceNode: (images: unknown, args: unknown) => unknown;

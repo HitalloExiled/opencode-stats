@@ -12,9 +12,8 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "typecheck:gui": "tsc --noEmit -p tsconfig.gui.json",
-    "gui:build": "vite build",
-    "gui:watch": "vite --watch"
+    "typecheck:gui": "tsc -p gui/tsconfig.json --noEmit",
+    "gui:build": "rm -rf gui/dist && mkdir -p gui/dist && node -e 'require(\"fs\").writeFileSync(\"gui/dist/package.json\", JSON.stringify({ type: \"commonjs\" }))' && esbuild gui/init.ts --bundle --platform=node --format=cjs --target=es2022 --outfile=gui/dist/init.js --external:@opencode/plugin --external:@opencode/ui --log-level=warning"
   },
   "dependencies": {
     "opencode-shared": "github:HitalloExiled/opencode-shared#1c438493aad3f9eeb0b494e1a149b3bfe8ac07f1"
@@ -24,6 +23,7 @@
     "@opencode/schema": "2.6.1",
     "@types/node": "24.12.2",
     "effect": "4.0.1",
+    "esbuild": "^0.21.5",
     "sass": "1.83.4",
     "solid-js": "1.9.18",
     "typescript": "5.8.2",

@@ -28,7 +28,7 @@ mock.module("@opencode/ui", () => stubUi);
 
 const req = createRequire(import.meta.url);
 
-const charts = req("../gui/charts.js") as {
+const charts = req("../gui/charts.ts") as {
     lastPositiveTime: (sessionSamples: unknown[], liveSamples: unknown[]) => number | undefined;
     hasPointInView: (lastPositiveT: number | undefined, liveSamples: unknown[], t0: number, now: number) => boolean;
     rateModel: (args: unknown) => {

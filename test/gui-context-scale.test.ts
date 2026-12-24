@@ -22,12 +22,12 @@ const stubUi = {
 };
 const req0 = createRequire(import.meta.url);
 for (const key of Object.keys(req0.cache)) {
-    if (key.endsWith("gui/charts.js")) delete req0.cache[key];
+    if (key.endsWith("gui/charts.ts")) delete req0.cache[key];
 }
 mock.module("@opencode/ui", () => stubUi);
 
 const req = createRequire(import.meta.url);
-const charts = req("../gui/charts.js") as {
+const charts = req("../gui/charts.ts") as {
     contextSvg: (opts: Record<string, unknown>) => string;
 };
 

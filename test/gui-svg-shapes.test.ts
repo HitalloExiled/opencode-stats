@@ -27,12 +27,12 @@ const req0 = createRequire(import.meta.url);
 // canvas); drop the cached module so this file's stub wins regardless of the
 // file order bun picks.
 for (const key of Object.keys(req0.cache)) {
-    if (key.endsWith("gui/charts.js")) delete req0.cache[key];
+    if (key.endsWith("gui/charts.ts")) delete req0.cache[key];
 }
 mock.module("@opencode/ui", () => stubUi);
 
 const req = createRequire(import.meta.url);
-const charts = req("../gui/charts.js") as {
+const charts = req("../gui/charts.ts") as {
     svgToShapes: (svg: string, dark?: boolean) => Array<Record<string, unknown>>;
     chartCanvas: (images: unknown, svg: string, w: number, h: number, fallback: unknown, dark?: boolean) => unknown;
     mix: (a: string, b: string, pct: number) => string;
@@ -105,16 +105,16 @@ test("chartCanvas falls back over the shape cap", () => {
 // converter bakes the transparency into an opaque blend over the card bg.
 test("svgToShapes bakes fill-opacity into an opaque blend over the card", () => {
     const shapes = charts.svgToShapes('<path d="M 0 0 H 4" fill="#4b7cc9" fill-opacity="0.12"/>', false);
-    expect(shapes[0].fill).toBe(charts.mix("#4b7cc9", "#f2f2f2", 0.12));
+    expect(shapes[0]!.fill).toBe(charts.mix("#4b7cc9", "#f2f2f2", 0.12));
     expect(shapes[0]).not.toHaveProperty("fillOpacity");
 });
 
 test("svgToShapes bakes a fill-only opacity and keeps stroke opacity", () => {
     const fillOnly = charts.svgToShapes('<rect x="0" y="0" width="2" height="2" fill="#eeeeee" opacity="0.5"/>', false);
-    expect(fillOnly[0].fill).toBe(charts.mix("#eeeeee", "#f2f2f2", 0.5));
+    expect(fillOnly[0]!.fill).toBe(charts.mix("#eeeeee", "#f2f2f2", 0.5));
     expect(fillOnly[0]).not.toHaveProperty("opacity");
     const strokeOnly = charts.svgToShapes('<line x1="0" y1="0" x2="4" y2="4" stroke="#dfdfdf" opacity="0.7"/>', false);
-    expect(strokeOnly[0].opacity).toBe(0.7);
+    expect(strokeOnly[0]!.opacity).toBe(0.7);
     expect(strokeOnly[0]).not.toHaveProperty("fill");
 });
 

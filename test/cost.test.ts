@@ -10,7 +10,7 @@ const requireGui = createRequire(import.meta.url);
 // The GUI call site binds the 0-100 percentOf scale to the locale formatter;
 // pin that combination so a raw fraction can never sneak back into the KPI.
 const guiPure = requireGui("../gui/pure.js");
-const { createFormat } = requireGui("../gui/format.js");
+const { createFormat } = requireGui("../gui/format.ts");
 const guiFmt = createFormat({ Locale: () => ({ id: "en", tag: "en-US" }) });
 
 import {
