@@ -150,6 +150,14 @@ function createStatsBody(bundle) {
                 capture: null,
                 captureSeq: 0,
                 gaugeMax: 40,
+                // Context chart stability: the Y scale is the highest tokenScale
+                // seen this mount (never shrink on a window cut), and the window
+                // fingerprint (first/last sample identity + count) lets the
+                // memo below skip rebuilds whose context chart would be
+                // identical. The rest of the panel (gauge/rate/tool list) still
+                // rebuilds on messagesVersion as before.
+                contextScaleMax: undefined,
+                contextFingerprint: undefined,
                 toolCalls: [],
                 cost: {
                     loaded: null,
@@ -485,6 +493,33 @@ function createStatsBody(bundle) {
         const contextAccumulated = history.accumulatedTokens(contextSeries);
         const contextVisible = history.requestWindow(contextSeries, settings.contextWindow());
         const contextLast = contextVisible.length > 0 ? contextVisible[contextVisible.length - 1] : undefined;
+        // Y scale only grows: a new window cut (one request entering) must not
+        // rescale the chart and make the area jump. Reset on remount so a
+        // reopened panel starts from the current series.
+        if (mounting) {
+            state.contextScaleMax = undefined;
+            state.contextFingerprint = undefined;
+        }
+        if (contextSeries.length > 0) {
+            const seenMax = history.tokenScale(history.maxValue(contextSeries) ?? 0);
+            if (state.contextScaleMax === undefined || seenMax > state.contextScaleMax) {
+                state.contextScaleMax = seenMax;
+            }
+        }
+        // The context chart normalizes by index against the pinned scale, so
+        // a streaming delta that adds no new context sample produces an
+        // identical chart geometry — the memo key below includes the window
+        // fingerprint so such rebuilds are cheap no-ops in the chart path.
+        const contextFingerprint = [
+            contextVisible.length,
+            contextVisible[0] ? `${contextVisible[0].t}:${contextVisible[0].value}` : "-",
+            contextVisible.length > 0
+                ? `${contextVisible[contextVisible.length - 1].t}:${contextVisible[contextVisible.length - 1].value}`
+                : "-",
+            state.contextScaleMax ?? 0,
+            contextMarks.length,
+            contextMarks.length > 0 ? `${contextMarks[0].t}:${contextMarks[contextMarks.length - 1].t}` : "-",
+        ].join("|");
 
         const liveSamples = liveStore.samplesFor(sessionId);
         const latestLive = liveStore.latestSample(sessionId);
@@ -664,6 +699,8 @@ function createStatsBody(bundle) {
             contextMarks,
             contextAccumulated,
             contextLast,
+            contextScaleMax: state.contextScaleMax,
+            contextFingerprint,
             contextLimit,
             contextUsage,
             compactionAt,
@@ -723,6 +760,11 @@ function createStatsBody(bundle) {
             cost.loaded?.at ?? "",
             ctxRes ? ctxRes.generation : "",
             msgRes ? msgRes.generation : "",
+            // Context chart: only a window-content change (fingerprint) or a
+            // scale growth rebuilds it; streaming deltas that do not change
+            // the windowed series keep the same memo key so the chart is not
+            // re-composited on every bump.
+            contextFingerprint,
         ].join("|");
 
         if (TRACE) {
@@ -1113,6 +1155,7 @@ function createStatsBody(bundle) {
             samples: frame.contextSeries,
             checkpoints: frame.contextMarks,
             windowSize: frame.contextWindow,
+            scaleMax: frame.contextScaleMax,
             width: ctxW,
             fmt,
             labels: {

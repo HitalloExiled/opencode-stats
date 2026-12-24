@@ -373,14 +373,19 @@ const MAX_DOTS = 120;
  * applies no window — the chart cuts `requestWindow` itself. `labels` carries
  * the empty-state text and the first/last request captions.
  */
-function contextSvg({ samples, checkpoints, windowSize, width, fmt, labels, dark }) {
+function contextSvg({ samples, checkpoints, windowSize, width, fmt, labels, dark, scaleMax: pinnedScale }) {
     const p = palette(dark);
     const w = Math.max(CTX_MIN_WIDTH, Math.round(width));
     const pw = Math.max(1, w - CTX_LEFT - CTX_RIGHT);
 
     const windowed = history.requestWindow(samples, windowSize);
     const windowedMarks = history.requestWindowCheckpoints(checkpoints, windowed);
-    const scaleMax = history.tokenScale(history.maxValue(windowed) ?? 0);
+    // The caller may pin the scale (monotone over the mount) so a window cut
+    // never resizes the chart; without one, scale from the windowed max.
+    const scaleMax =
+        typeof pinnedScale === "number" && Number.isFinite(pinnedScale) && pinnedScale > 0
+            ? pinnedScale
+            : history.tokenScale(history.maxValue(windowed) ?? 0);
     const points = history.normalizeByIndex(windowed, Math.max(1, scaleMax));
     const line = history.linePath(points, pw, CTX_PH);
     const area = history.areaPath(points, pw, CTX_PH);
