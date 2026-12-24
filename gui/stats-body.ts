@@ -204,8 +204,10 @@
         }
 
         function cardHead(title: string, help: string | null, right: any[] | null) {
+            const titleProps: UiTextProps = { size: 12, weight: 600, color: "text-muted" };
+            if (help !== null) titleProps.help = help;
             return ui.row({ w: "full", gap: 7, align: "center" }, [
-                ui.text(title, { size: 12, weight: 600, color: "text-muted", help: help ?? undefined }),
+                ui.text(title, titleProps),
                 ui.box({ grow: 1 }),
                 ...(right ?? []),
             ]);
@@ -924,13 +926,10 @@
             dark: frame.dark,
         };
 
+        const pillProps: UiPillProps = { text: frame.running ? T("stats.generating") : T("stats.stopped") };
+        if (frame.running) pillProps.tone = "accent";
         return card([
-            cardHead(T("stats.rateCard"), null, [
-                ui.pill({
-                    text: frame.running ? T("stats.generating") : T("stats.stopped"),
-                    tone: frame.running ? "accent" : undefined,
-                }),
-            ]),
+            cardHead(T("stats.rateCard"), null, [ui.pill(pillProps)]),
             hero,
             ui.col({ w: "full", gap: 6 }, [
                 chartHead,
@@ -942,7 +941,7 @@
 
     /* ---------- turn card ---------- */
 
-    function turnCard(view: any, frame: any) {
+    function turnCard(_view: any, frame: any) {
         const turn = frame.turnMetrics;
         const tools = frame.turnTools;
 
@@ -1306,7 +1305,7 @@
         return card(children);
     }
 
-    function costBody(view: any, frame: any, model: any, width: number) {
+    function costBody(_view: any, frame: any, model: any, width: number) {
         const currentLabel =
             model.budget !== undefined
                 ? fmt.formatPercent(cost.percentOf(model.current, model.budget))

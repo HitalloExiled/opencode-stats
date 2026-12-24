@@ -226,7 +226,7 @@
                 tabTitle: () => T("stats.title"),
                 // Both tabs are closable; the list follows the host's open set
                 // (the legacy gated on `input.open` the same way).
-                list: (sessionId: string, open: string[]) => {
+                list: (_sessionId: string, open: string[]) => {
                     const tabs: { instance: string; title: string }[] = [];
                     if (open.includes("stats")) tabs.push({ instance: "stats", title: T("stats.title") });
                     if (open.includes("prompt")) tabs.push({ instance: "prompt", title: T("prompt.title") });

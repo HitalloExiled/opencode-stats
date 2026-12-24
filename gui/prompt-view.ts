@@ -185,7 +185,7 @@
             redraw.Fire();
         }
 
-        function save(state: any, text: string) {
+        function save(_state: any, text: string) {
             task.spawn(() => {
                 void (async () => {
                     try {

@@ -136,7 +136,7 @@
      * The gauge's ratios and end dot, shared by the SVG and the raster paths.
      * `point(r)` is the position on the arc at ratio `r`, in viewBox units.
      */
-    function gaugeModel({ value, average, max }: { value?: number; average?: number; max: number }) {
+    function gaugeModel({ value, average, max }: { value?: number | undefined; average?: number | undefined; max: number }) {
         const ratio =
             value === undefined || !Number.isFinite(value) || max <= 0
                 ? 0
@@ -195,7 +195,6 @@
 
     /* ---------- rate history ---------- */
 
-    const RATE_W = 360;
     const RATE_H = 108;
     const RATE_LEFT = 28;
     const RATE_RIGHT = 8;
@@ -360,7 +359,6 @@
     }
     /* ---------- context growth ---------- */
 
-    const CTX_W = 360;
     const CTX_H = 116;
     const CTX_LEFT = 34;
     const CTX_RIGHT = 8;
@@ -482,7 +480,6 @@
 
     /* ---------- cost + projection ---------- */
 
-    const COST_W = 360;
     const COST_H = 164;
     const COST_LEFT = 44;
     const COST_RIGHT = 12;
@@ -1247,10 +1244,10 @@
      */
     function styleOf(at: Record<string, string>, card: string) {
         const style: { stroke?: string; strokeWidth?: number; fill?: string; dash?: number[]; opacity?: number; cap?: string } = {};
-        const stroke = at.stroke !== undefined && at.stroke !== "none" ? at.stroke : undefined;
-        const fillAttr = at.fill !== undefined && at.fill !== "none" ? at.fill : undefined;
+        const stroke = at["stroke"] !== undefined && at["stroke"] !== "none" ? at["stroke"] : undefined;
+        const fillAttr = at["fill"] !== undefined && at["fill"] !== "none" ? at["fill"] : undefined;
         const fillOpacity = Number(at["fill-opacity"]);
-        const opacity = Number(at.opacity);
+        const opacity = Number(at["opacity"]);
         const hasFill = fillAttr !== undefined;
         const hasStroke = stroke !== undefined;
         // fill transparency: bake the blend (fill-opacity, or a fill-only opacity).
@@ -1281,25 +1278,25 @@
             const at = svgAttrs(m[2] as string);
             const style = styleOf(at, card);
             if (m[1] === "path") {
-                if (at.d !== undefined) shapes.push({ kind: "path", d: at.d, ...style });
+                if (at["d"] !== undefined) shapes.push({ kind: "path", d: at["d"], ...style });
             } else if (m[1] === "line") {
-                const x1 = Number(at.x1);
-                const y1 = Number(at.y1);
-                const x2 = Number(at.x2);
-                const y2 = Number(at.y2);
+                const x1 = Number(at["x1"]);
+                const y1 = Number(at["y1"]);
+                const x2 = Number(at["x2"]);
+                const y2 = Number(at["y2"]);
                 if ([x1, y1, x2, y2].every(Number.isFinite)) {
                     shapes.push({ kind: "path", d: `M ${x1} ${y1} L ${x2} ${y2}`, ...style });
                 }
             } else if (m[1] === "circle") {
-                const cx = Number(at.cx);
-                const cy = Number(at.cy);
-                const r = Number(at.r);
+                const cx = Number(at["cx"]);
+                const cy = Number(at["cy"]);
+                const r = Number(at["r"]);
                 if ([cx, cy, r].every(Number.isFinite)) shapes.push({ kind: "circle", center: [cx, cy], radius: r, ...style });
             } else {
-                const x = Number(at.x);
-                const y = Number(at.y);
-                const w = Number(at.width);
-                const h = Number(at.height);
+                const x = Number(at["x"]);
+                const y = Number(at["y"]);
+                const w = Number(at["width"]);
+                const h = Number(at["height"]);
                 if ([x, y, w, h].every(Number.isFinite)) {
                     shapes.push({
                         kind: "path",
