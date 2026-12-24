@@ -380,12 +380,10 @@ function contextSvg({ samples, checkpoints, windowSize, width, fmt, labels, dark
 
     const windowed = history.requestWindow(samples, windowSize);
     const windowedMarks = history.requestWindowCheckpoints(checkpoints, windowed);
-    // The caller may pin the scale (monotone over the mount) so a window cut
-    // never resizes the chart; without one, scale from the windowed max.
-    const scaleMax =
-        typeof pinnedScale === "number" && Number.isFinite(pinnedScale) && pinnedScale > 0
-            ? pinnedScale
-            : history.tokenScale(history.maxValue(windowed) ?? 0);
+    // The caller pins the scale (monotone over the mount, always a valid
+    // positive number — tokenScale(0) is the floor). There is no windowed-max
+    // fallback: the pin is the single source of the Y axis (Rafael, 2026-12-24).
+    const scaleMax = pinnedScale;
     const points = history.normalizeByIndex(windowed, Math.max(1, scaleMax));
     const line = history.linePath(points, pw, CTX_PH);
     const area = history.areaPath(points, pw, CTX_PH);
@@ -1337,6 +1335,17 @@ function chartCanvas(Images, svg, w, h, fallback, dark) {
     return chartImage(Images, svg, w, h, fallback);
 }
 
+/**
+ * The context chart renders through ui.canvas directly — no SVG-image
+ * fallback (Rafael, 2026-12-24: drop the fallbacks). The context chart has no
+ * gradient/pattern fills (transparency is baked into opaque colors, note
+ * #473) and far fewer shapes than CANVAS_SHAPE_CAP, so the canvas path is the
+ * only one contract 1.22 hosts need; a host without ui.canvas is not a target.
+ */
+function contextCanvas(svg, w, h, dark) {
+    return ui.canvas({ w, h, viewBox: [w, h], shapes: svgToShapes(svg, dark) });
+}
+
 module.exports = {
     svgToShapes,
     chartCanvas,
@@ -1350,6 +1359,7 @@ module.exports = {
     rateSvg,
     rateRaster,
     contextSvg,
+    contextCanvas,
     contextBarSvg,
     buildCostModel,
     costSvg,

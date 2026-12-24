@@ -2,11 +2,11 @@
  * Pinned Y-scale for the Context chart (gui/charts.js `contextSvg`).
  *
  * The chart windows by request count (`requestWindow`), so a new request
- * entering the window can drop the series' historical peak out of the
- * window. When the scale was recomputed from the windowed max on every
- * render, the area visibly jumped (measured: 6/281 frames in a real
- * recording). The caller pins the scale to the highest `tokenScale` seen
- * this mount, so the chart keeps its geometry across window cuts.
+ * entering the window can drop the series' historical peak out of the window.
+ * The caller pins the scale to the highest `tokenScale` seen this mount — a
+ * valid positive number even with no samples (tokenScale(0) is the floor) — so
+ * the chart keeps its geometry across window cuts. There is no windowed-max
+ * fallback: the pin is the single source of the Y axis (Rafael, 2026-12-24).
  */
 import { test, expect, mock } from "bun:test";
 import { createRequire } from "module";
@@ -55,7 +55,9 @@ function build(samples: Sample[], extra: Record<string, unknown> = {}) {
 
 test("pinned scaleMax keeps the axis labels across a window cut", () => {
     // Peak 150k at t=0 drops out of the window when the 4th request enters.
-    const before = build([sample(0, 150_000), sample(1, 55_000), sample(2, 60_000)]);
+    const before = build([sample(0, 150_000), sample(1, 55_000), sample(2, 60_000)], {
+        scaleMax: 200_000,
+    });
     const after = build([sample(1, 55_000), sample(2, 60_000), sample(3, 62_000)], {
         scaleMax: 200_000,
     });
@@ -64,18 +66,12 @@ test("pinned scaleMax keeps the axis labels across a window cut", () => {
     expect(after).toContain("200k");
 });
 
-test("without a pinned scale the axis follows the windowed max", () => {
-    const svg = build([sample(0, 150_000), sample(1, 55_000), sample(2, 60_000)]);
-    expect(svg).toContain("200k");
-    const cut = build([sample(1, 55_000), sample(2, 60_000), sample(3, 62_000)]);
-    // tokenScale(62k) = 100k — the axis drops without the pin (the old flicker).
-    expect(cut).toContain("100k");
-    expect(cut).not.toContain("200k");
-});
-
-test("an invalid pinned scale falls back to the windowed max", () => {
+test("the axis follows the pinned scale, not the windowed max", () => {
+    // Peak 150k, but the pin is 100k: the axis shows the pin (100k), not the
+    // windowed max (tokenScale(150k) = 200k) — the fallback is gone.
     const svg = build([sample(0, 150_000), sample(1, 55_000), sample(2, 60_000)], {
-        scaleMax: 0,
+        scaleMax: 100_000,
     });
-    expect(svg).toContain("200k");
+    expect(svg).toContain("100k");
+    expect(svg).not.toContain("200k");
 });

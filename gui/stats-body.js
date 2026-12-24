@@ -500,11 +500,12 @@ function createStatsBody(bundle) {
             state.contextScaleMax = undefined;
             state.contextFingerprint = undefined;
         }
-        if (contextSeries.length > 0) {
-            const seenMax = history.tokenScale(history.maxValue(contextSeries) ?? 0);
-            if (state.contextScaleMax === undefined || seenMax > state.contextScaleMax) {
-                state.contextScaleMax = seenMax;
-            }
+        // Pin on every build, not only when there are samples: tokenScale(0) is
+        // the floor (TOKEN_STEPS[0]), so the scale is always a valid positive
+        // number and contextSvg needs no windowed-max fallback.
+        const seenMax = history.tokenScale(history.maxValue(contextSeries) ?? 0);
+        if (state.contextScaleMax === undefined || seenMax > state.contextScaleMax) {
+            state.contextScaleMax = seenMax;
         }
         // The context chart normalizes by index against the pinned scale, so
         // a streaming delta that adds no new context sample produces an
@@ -1166,7 +1167,7 @@ function createStatsBody(bundle) {
             dark: frame.dark,
         });
 
-        const children = [cardHead(T("stats.contextCard"), null, headRight), charts.chartCanvas(Images, ctxSvg, ctxW, CONTEXT_H, null, frame.dark)];
+        const children = [cardHead(T("stats.contextCard"), null, headRight), charts.contextCanvas(ctxSvg, ctxW, CONTEXT_H, frame.dark)];
 
         if (frame.tokenParts.hasRequest) {
             children.push(contextBlock(view, frame));
