@@ -31,13 +31,7 @@
     /** Chart inset: the panel pads 12 each side, the card pads 10 each side. */
     const CHART_INSET = 44;
 
-    // TEMPORARY flicker trace: logs every render and every memo build with the
-    // context snapshot, so a stale one-frame body (render without a matching
-    // build) is identifiable in the host log. Remove once the cause is pinned.
-    // (Kept for the s2 diagnosis — the stale-frame report now also covers host
-    // sessions, not just remote; drop at the stats merge.)
-    const TRACE = true;
-    let traceN = 0;
+
 
     /** Displayed chart sizes (the legacy viewBox geometry). */
     const GAUGE_W = 120;
@@ -790,15 +784,7 @@
                 contextFingerprint,
             ].join("|");
 
-            if (TRACE) {
-                traceN += 1;
-                console.log(
-                    `[stats-trace] #${traceN} render v=${version} acc=${frame.contextAccumulated} pts=${frame.contextSeries.length}` +
-                        ` full=${state.full.length} msgGen=${msgRes ? msgRes.generation : "-"} ctxGen=${ctxRes ? ctxRes.generation : "-"}`,
-                );
-            }
             return view.Memo("stats-body", version, () => {
-                if (TRACE) console.log(`[stats-trace] #${traceN} build acc=${frame.contextAccumulated} pts=${frame.contextSeries.length}`);
                 return buildBody(view, frame);
             });
         }
