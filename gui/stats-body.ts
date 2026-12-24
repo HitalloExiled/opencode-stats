@@ -501,7 +501,12 @@
             const sessionSamples = history.stepSamples(timeline);
             const contextSeries = history.contextSamples(timeline);
             const contextMarks = history.compactionCheckpoints(timeline, contextSeries);
-            const contextAccumulated = history.accumulatedTokens(contextSeries);
+            // The header's accumulated figure stays the prompt sum (how much
+            // prompt the session sent); the chart now plots native context
+            // tokens (contextTokens), so accumulate the prompt separately
+            // instead of summing the chart series.
+            let contextAccumulated = 0;
+            for (const message of timeline) contextAccumulated += history.promptTokens(message);
             const contextVisible = history.requestWindow(contextSeries, settings.contextWindow());
             const contextLast = contextVisible.length > 0 ? contextVisible[contextVisible.length - 1] : undefined;
             // Y scale only grows: a new window cut (one request entering) must not

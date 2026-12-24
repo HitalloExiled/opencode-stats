@@ -458,6 +458,7 @@ __export(history_exports, {
   checkpointIndex: () => checkpointIndex,
   compactionCheckpoints: () => compactionCheckpoints,
   contextSamples: () => contextSamples,
+  contextTokens: () => contextTokens,
   createRingBuffer: () => createRingBuffer,
   fillIdleGaps: () => fillIdleGaps,
   isWindowFull: () => isWindowFull,
@@ -606,11 +607,16 @@ function promptTokens(message) {
   if (!tokens) return 0;
   return tokens.input + tokens.cache.read + tokens.cache.write;
 }
+function contextTokens(message) {
+  const tokens = message.tokens;
+  if (!tokens) return 0;
+  return tokens.input + tokens.output + tokens.reasoning + tokens.cache.read + tokens.cache.write;
+}
 function contextSamples(messages) {
   const samples = [];
   for (const message of messages) {
     if (!isAssistant(message) || message.tokens === void 0) continue;
-    const value = promptTokens(message);
+    const value = contextTokens(message);
     if (!Number.isFinite(message.time.created) || !Number.isFinite(value) || value <= 0) {
       continue;
     }

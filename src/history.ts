@@ -294,12 +294,25 @@ export function promptTokens(message: SessionMessageAssistant): number {
   return tokens.input + tokens.cache.read + tokens.cache.write;
 }
 
+/**
+ * Context tokens of one request, matching the OpenCode native counter: the
+ * prompt actually sent plus the response this request produced (output and
+ * reasoning), which is what the next request will carry. The native `context()`
+ * is `input + cache_read + cache_write + output + reasoning`, so the growth
+ * chart plots this and the header value lines up with the native readout.
+ */
+export function contextTokens(message: SessionMessageAssistant): number {
+  const tokens = message.tokens;
+  if (!tokens) return 0;
+  return tokens.input + tokens.output + tokens.reasoning + tokens.cache.read + tokens.cache.write;
+}
+
 /** One point per completed request, in timeline order. */
 export function contextSamples(messages: readonly SessionMessageInfo[]): ContextSample[] {
   const samples: ContextSample[] = [];
   for (const message of messages) {
     if (!isAssistant(message) || message.tokens === undefined) continue;
-    const value = promptTokens(message);
+    const value = contextTokens(message);
     if (
       !Number.isFinite(message.time.created) ||
       !Number.isFinite(value) ||
