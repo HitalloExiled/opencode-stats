@@ -142,6 +142,14 @@
                     lastCompactionId: undefined,
                     fullVersion: 0,
                     full: [],
+                    // Last good live message list. The message-list resource
+                    // refetches on every `messagesVersion` bump; while the answer
+                    // travels the status is "loading" and the chart would fall back
+                    // to the older context snapshot (the stale frame on the remote
+                    // app). Keep the last good list so the chart holds its frame
+                    // until fresh data lands — the same keep-last-good rule `full`
+                    // already follows.
+                    loaded: [],
                     error: null,
                     refreshing: false,
                     capture: null,
@@ -396,10 +404,15 @@
             const msgRes = session
                 ? Server.Resource(messagePath(sessionId), session.messagesVersion, undefined, { server })
                 : null;
-            const listed =
-                msgRes && msgRes.status === "ready" && Array.isArray(msgRes.json?.data) ? msgRes.json.data : [];
-            // Newest first from the endpoint; the turn analysis wants chronological order.
-            const loaded = listed.slice().reverse();
+            // Keep the last good list while the resource refetches (status
+            // "loading"/"error"): emptying it here would rebuild the context chart
+            // from the older context snapshot for the duration of the fetch — the
+            // stale frame the remote app showed. Newest first from the endpoint;
+            // the turn analysis wants chronological order.
+            if (msgRes && msgRes.status === "ready" && Array.isArray(msgRes.json?.data)) {
+                state.loaded = msgRes.json.data.slice().reverse();
+            }
+            const loaded = state.loaded;
 
             /* ---------- transitions ---------- */
 
