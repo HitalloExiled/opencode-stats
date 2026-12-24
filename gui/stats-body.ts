@@ -623,9 +623,14 @@
                 }
             }
 
+            // The context line reads the native context value (the same counter
+            // the chart's last sample carries), so "context / limit" is in sync
+            // with the native readout; fall back to the prompt total when there
+            // is no sample yet.
+            const contextTotal = contextLast ? contextLast.value : tokenParts.total;
             const contextUsage =
-                contextLimit !== undefined && tokenParts.total > 0
-                    ? (tokenParts.total / contextLimit) * 100
+                contextLimit !== undefined && contextTotal > 0
+                    ? (contextTotal / contextLimit) * 100
                     : undefined;
 
             // Mirrors the server's calculateCeiling: 15% of the window, at least
@@ -716,6 +721,7 @@
                 contextMarks,
                 contextAccumulated,
                 contextLast,
+                contextTotal,
                 contextScaleMax: state.contextScaleMax,
                 contextFingerprint,
                 contextLimit,
@@ -1133,22 +1139,9 @@
     /* ---------- context card ---------- */
 
     function contextCard(view: any, frame: any, width: number) {
+        // The last-value and accumulated figures moved to the context line below
+        // (the red row), so the header keeps only the window selector.
         const headRight: any[] = [];
-        if (frame.contextLast) {
-            headRight.push(
-                ui.text(fmt.formatTokens(frame.contextLast.value), { size: 10, color: "text-muted", tabular: true }),
-            );
-        }
-        if (frame.contextAccumulated > 0) {
-            headRight.push(
-                ui.text(T("stats.contextAccumulated", { total: fmt.formatTokens(frame.contextAccumulated) }), {
-                    size: 10,
-                    color: "text-faint",
-                    tabular: true,
-                    help: T("stats.contextAccumulatedHint"),
-                }),
-            );
-        }
         // Text buttons, not ui.segmented: the contract's segmented item is
         // icon-only (icon required), and the legacy shows the request counts.
         headRight.push(
@@ -1189,16 +1182,27 @@
     }
 
     function contextBlock(view: any, frame: any) {
-        const parts = frame.tokenParts;
         const limit = frame.contextLimit;
         const usage = frame.contextUsage;
 
         const headChildren = [
-            ui.text(fmt.formatTokens(parts.total), { size: 11, weight: 650, color: "text-base", tabular: true }),
+            ui.text(fmt.formatTokens(frame.contextTotal), { size: 11, weight: 650, color: "text-base", tabular: true }),
         ];
         if (limit !== undefined) {
             headChildren.push(ui.text("/", { size: 11, color: "text-faint" }));
             headChildren.push(ui.text(fmt.formatTokens(limit), { size: 11, color: "text-faint", tabular: true }));
+            // The accumulated prompt sum sits beside the context line (moved out
+            // of the card header, which kept only the window selector).
+            if (frame.contextAccumulated > 0) {
+                headChildren.push(
+                    ui.text(T("stats.contextAccumulated", { total: fmt.formatTokens(frame.contextAccumulated) }), {
+                        size: 10,
+                        color: "text-faint",
+                        tabular: true,
+                        help: T("stats.contextAccumulatedHint"),
+                    }),
+                );
+            }
             headChildren.push(ui.box({ grow: 1 }));
             const usageColor =
                 usage !== undefined && usage >= 85
