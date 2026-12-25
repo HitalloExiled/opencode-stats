@@ -27,12 +27,12 @@ const req0 = createRequire(import.meta.url);
 // canvas); drop the cached module so this file's stub wins regardless of the
 // file order bun picks.
 for (const key of Object.keys(req0.cache)) {
-    if (key.endsWith("gui/charts.js")) delete req0.cache[key];
+    if (key.endsWith("gui/charts.ts")) delete req0.cache[key];
 }
 mock.module("@opencode/ui", () => stubUi);
 
 const req = createRequire(import.meta.url);
-const charts = req("../gui/charts.js") as {
+const charts = req("../src/gui/charts.ts") as {
     svgToShapes: (svg: string, dark?: boolean) => Array<Record<string, unknown>>;
     chartCanvas: (images: unknown, svg: string, w: number, h: number, fallback: unknown, dark?: boolean) => unknown;
     mix: (a: string, b: string, pct: number) => string;
@@ -105,16 +105,16 @@ test("chartCanvas falls back over the shape cap", () => {
 // converter bakes the transparency into an opaque blend over the card bg.
 test("svgToShapes bakes fill-opacity into an opaque blend over the card", () => {
     const shapes = charts.svgToShapes('<path d="M 0 0 H 4" fill="#4b7cc9" fill-opacity="0.12"/>', false);
-    expect(shapes[0].fill).toBe(charts.mix("#4b7cc9", "#f2f2f2", 0.12));
+    expect(shapes[0]!.fill).toBe(charts.mix("#4b7cc9", "#f2f2f2", 0.12));
     expect(shapes[0]).not.toHaveProperty("fillOpacity");
 });
 
 test("svgToShapes bakes a fill-only opacity and keeps stroke opacity", () => {
     const fillOnly = charts.svgToShapes('<rect x="0" y="0" width="2" height="2" fill="#eeeeee" opacity="0.5"/>', false);
-    expect(fillOnly[0].fill).toBe(charts.mix("#eeeeee", "#f2f2f2", 0.5));
+    expect(fillOnly[0]!.fill).toBe(charts.mix("#eeeeee", "#f2f2f2", 0.5));
     expect(fillOnly[0]).not.toHaveProperty("opacity");
     const strokeOnly = charts.svgToShapes('<line x1="0" y1="0" x2="4" y2="4" stroke="#dfdfdf" opacity="0.7"/>', false);
-    expect(strokeOnly[0].opacity).toBe(0.7);
+    expect(strokeOnly[0]!.opacity).toBe(0.7);
     expect(strokeOnly[0]).not.toHaveProperty("fill");
 });
 
@@ -124,4 +124,30 @@ test("chartCanvas falls back to the image for url(#…) gradient/pattern fills",
     const node = charts.chartCanvas(images, '<path d="M 0 0 H 4" fill="url(#cost-area)"/>', 40, 20, null);
     expect(node).toMatchObject({ kind: "image" });
     expect(images.ids).toHaveLength(1);
+});
+
+// The context chart wraps its plot in <g transform="translate(CTX_LEFT CTX_TOP)">
+// while the axis grid lives outside the group. The canvas has no per-shape
+// transform, so the converter must bake the group offset into the shapes inside
+// it — otherwise the plot lands offset from the gridlines (the misaligned chart).
+test("svgToShapes bakes a <g transform=translate> offset and restores it after </g>", () => {
+    const svg =
+        '<svg viewBox="0 0 100 50">' +
+        '<line x1="1" y1="2" x2="3" y2="4" stroke="#aaa"/>' +
+        '<g transform="translate(34 10)">' +
+        '<path d="M0 0 L10 20" stroke="#111"/>' +
+        '<circle cx="5" cy="6" r="2" fill="#def" stroke="none"/>' +
+        "</g>" +
+        '<line x1="1" y1="2" x2="3" y2="4" stroke="#bbb"/>' +
+        "</svg>";
+    const shapes = charts.svgToShapes(svg);
+    expect(shapes).toHaveLength(4);
+    // Before the group: unchanged.
+    expect(shapes[0]!.d).toBe("M 1 2 L 3 4");
+    // Inside the group: path offset by (34, 10) -> M34 10 L44 30.
+    expect(shapes[1]!.d).toBe("M34 10 L44 30");
+    // Inside the group: circle offset -> center (5+34, 6+10).
+    expect(shapes[2]!.center).toEqual([39, 16]);
+    // After </g>: offset popped, unchanged.
+    expect(shapes[3]!.d).toBe("M 1 2 L 3 4");
 });

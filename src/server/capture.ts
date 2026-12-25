@@ -9,7 +9,7 @@
 
 import { createHash } from "node:crypto";
 
-import type { PromptCapture } from "./gui/contract.js";
+import type { PromptCapture } from "./contract.js";
 import { buildPromptParts, byteLength, type CaptureInput } from "./prompt.js";
 
 export type CaptureStoreOptions = {

@@ -8,13 +8,13 @@
 
 import { describe, expect, test } from "bun:test";
 
-import { createCaptureStore } from "../src/capture";
-import type { PromptCapture } from "../src/gui/contract";
-import type { CaptureInput } from "../src/prompt";
+import { createCaptureStore } from "../src/server/capture";
+import type { PromptCapture } from "../src/server/contract";
+import type { CaptureInput } from "../src/server/prompt";
 import {
   createCaptureScheduler,
   type CaptureScheduler,
-} from "../src/scheduler";
+} from "../src/server/scheduler";
 
 const input = (sessionID: string, text: string): CaptureInput => ({
   sessionID,

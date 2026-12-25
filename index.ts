@@ -25,9 +25,9 @@ import type {
   SessionHttpResponse,
 } from "@opencode/plugin/promise/session";
 
-import { StatsRpc } from "./src/gui/contract.js";
-import { createRpcHandlers } from "./src/rpc.js";
-import { statsRuntime, type StatsRuntime } from "./src/runtime.js";
+import { StatsRpc } from "./src/server/contract.js";
+import { createRpcHandlers } from "./src/server/rpc.js";
+import { statsRuntime, type StatsRuntime } from "./src/server/runtime.js";
 
 type Ctx = Plugin.Context;
 

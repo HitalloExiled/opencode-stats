@@ -8,7 +8,7 @@ import { describe, expect, test } from "bun:test";
 import {
   createObservability,
   type ObservabilityStorage,
-} from "../src/observability";
+} from "../src/server/observability";
 
 function fakeStorage(initial?: boolean) {
   const values = new Map<string, unknown>();

@@ -11,6 +11,7 @@ import {
   chartScale,
   compactionCheckpoints,
   contextSamples,
+  contextTokens,
   createRingBuffer,
   fillIdleGaps,
   isWindowFull,
@@ -26,7 +27,7 @@ import {
   type CompactionCheckpoint,
   type ContextSample,
   type RateSample,
-} from "../src/history";
+} from "../src/server/history";
 
 const sample = (t: number, value: number, kind: RateSample["kind"] = "live"): RateSample => ({
   t,
@@ -238,6 +239,17 @@ describe("promptTokens", () => {
   });
 });
 
+describe("contextTokens", () => {
+  test("matches the native counter: prompt plus output and reasoning", () => {
+    const message = assistant({ inputTokens: 1_000, cacheRead: 4_000, cacheWrite: 500, output: 300, reasoning: 200 });
+    expect(contextTokens(message)).toBe(6_000);
+  });
+
+  test("is zero without tokens", () => {
+    expect(contextTokens({ ...assistant({}), tokens: undefined } as SessionMessageAssistant)).toBe(0);
+  });
+});
+
 describe("contextSamples", () => {
   test("plots one point per request, ordered by time", () => {
     const messages: SessionMessageInfo[] = [
@@ -246,15 +258,16 @@ describe("contextSamples", () => {
       compaction({ created: 3_500 }),
     ];
 
+    // a1: 500+250+250 prompt + 10 output = 1_010; a2: 2_000+1_000 + 10 = 3_010.
     expect(contextSamples(messages)).toEqual([
-      { t: 1_000, value: 1_000, messageID: "a1" },
-      { t: 3_000, value: 3_000, messageID: "a2" },
+      { t: 1_000, value: 1_010, messageID: "a1" },
+      { t: 3_000, value: 3_010, messageID: "a2" },
     ]);
   });
 
   test("drops empty and invalid prompts", () => {
     const messages: SessionMessageInfo[] = [
-      assistant({ id: "empty", created: 1_000 }) as SessionMessageInfo,
+      { ...assistant({ id: "empty", created: 1_000 }), tokens: undefined } as SessionMessageInfo,
       assistant({
         id: "bad",
         created: 2_000,
@@ -281,8 +294,8 @@ describe("compactionCheckpoints", () => {
       id: "done",
       t: 3_000,
       reason: "manual",
-      before: 10_000,
-      after: 2_000,
+      before: 10_010,
+      after: 2_010,
     });
   });
 
@@ -301,7 +314,8 @@ describe("accumulatedTokens", () => {
       compaction({ created: 2_000 }),
       assistant({ id: "a2", created: 3_000, inputTokens: 2_000 }) as SessionMessageInfo,
     ];
-    expect(accumulatedTokens(contextSamples(messages))).toBe(12_000);
+    // 10_000+10 and 2_000+10 (native context per request) summed.
+    expect(accumulatedTokens(contextSamples(messages))).toBe(12_020);
   });
 
   test("is zero without samples and ignores invalid values", () => {

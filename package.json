@@ -1,6 +1,6 @@
 {
   "name": "opencode-stats",
-  "version": "0.1.0",
+  "version": "2.0.0",
   "private": true,
   "type": "module",
   "description": "Statistics and system-prompt viewer plugin for OpenCode: tok/s gauge, rate history, turn/session metrics and the composed system prompt, over a Psychoscript side-panel GUI (./gui-experimental).",
@@ -12,22 +12,15 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "typecheck:gui": "tsc --noEmit -p tsconfig.gui.json",
-    "gui:build": "vite build",
-    "gui:watch": "vite --watch"
-  },
-  "dependencies": {
-    "opencode-shared": "github:HitalloExiled/opencode-shared#1c438493aad3f9eeb0b494e1a149b3bfe8ac07f1"
+    "typecheck:gui": "tsc -p src/gui/tsconfig.json --noEmit",
+    "gui:build": "rm -rf gui/dist && esbuild src/gui/init.ts --bundle --platform=node --format=cjs --target=es2022 --outfile=gui/dist/init.js --external:@opencode/plugin --external:@opencode/ui --log-level=warning"
   },
   "devDependencies": {
     "@opencode/plugin": "2.6.1",
     "@opencode/schema": "2.6.1",
     "@types/node": "24.12.2",
     "effect": "4.0.1",
-    "sass": "1.83.4",
-    "solid-js": "1.9.18",
-    "typescript": "5.8.2",
-    "vite": "5.4.17",
-    "vite-plugin-solid": "2.11.15"
+    "esbuild": "^0.21.5",
+    "typescript": "6.0.3"
   }
 }

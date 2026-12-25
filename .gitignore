@@ -1,5 +1,6 @@
 node_modules/
 dist/
+gui/dist/
 *.db
 *.db-shm
 *.db-wal
