@@ -9,8 +9,8 @@ import { createRequire } from "module";
 const requireGui = createRequire(import.meta.url);
 // The GUI call site binds the 0-100 percentOf scale to the locale formatter;
 // pin that combination so a raw fraction can never sneak back into the KPI.
-const guiPure = requireGui("../gui/pure.js");
-const { createFormat } = requireGui("../gui/format.ts");
+const guiPure = requireGui("../src/gui/pure.js");
+const { createFormat } = requireGui("../src/gui/format.ts");
 const guiFmt = createFormat({ Locale: () => ({ id: "en", tag: "en-US" }) });
 
 import {
@@ -33,7 +33,7 @@ import {
   projectionSeries,
   rateWindow,
   sampledDailyCost,
-} from "../src/cost";
+} from "../src/server/cost";
 
 const DAY = 86_400_000;
 const at = (year: number, month: number, day: number, hour = 12): number =>

@@ -10,7 +10,7 @@ import {
   normalizeSeries,
   stepPointIndices,
   type RateSample,
-} from "../src/history";
+} from "../src/server/history";
 
 const sample = (t: number, value: number, kind: RateSample["kind"] = "step"): RateSample => ({
   t,

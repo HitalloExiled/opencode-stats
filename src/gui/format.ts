@@ -13,13 +13,13 @@
 // See the threads pattern: the desktop GUI loader rejects `export =`; the IIFE
 // keeps top-level names file-local for tsc and `module.exports` for the host.
 (function () {
-    const { cost } = require("./pure");
+    const { cost } = require("./pure") as PureExports;
 
     /**
      * Build the formatters bound to the app's I18n service.
-     * @param {any} I18n the I18n service (`ctx.GetService("I18n")`)
+     * @param I18n the I18n service (`ctx.GetService("I18n")`)
      */
-    function createFormat(I18n: any) {
+    function createFormat(I18n: I18nService): Formatter {
         /** True when the interface language is Portuguese (pt-BR). */
         function isPt(): boolean {
             const locale = I18n.Locale();

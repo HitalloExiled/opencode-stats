@@ -22,9 +22,9 @@ mostram um estado desativado com a ação de reativar. O estado fica no
 `ctx.storage` do servidor (chave `observability`), então sobrevive a reinícios e
 hot reloads.
 
-O plugin é autocontido: só usa `@opencode/plugin`, `effect` e `solid-js`, e não
-grava nada no repositório. O prompt capturado fica **em memória** no processo do
-servidor; não há banco novo.
+O plugin é autocontido: só usa `@opencode/plugin` e `effect` (a GUI é Psychoscript
+bundlada por esbuild, sem SolidJS/vite), e não grava nada no repositório. O prompt
+capturado fica **em memória** no processo do servidor; não há banco novo.
 
 ## Instalação
 
@@ -37,8 +37,8 @@ mkdir -p ~/.config/opencode/plugins
 ln -sfn "$PWD" ~/.config/opencode/plugins/stats
 ```
 
-> `--legacy-peer-deps` porque `@opencode/plugin` declara um peer opcional de
-> vite >= 6 enquanto o build usa vite 5.
+> `--legacy-peer-deps` porque `@opencode/plugin` declara peers opcionais que o
+> npm só resolve com essa flag.
 
 Reinicie o OpenCode (ou aguarde o hot-reload). O repo `opencode-tools` consome
 este projeto como **git submodule** em `plugins/stats`; o `setup.sh` faz o
@@ -203,7 +203,7 @@ O plugin tem duas partes:
   `http.response`): `{ providers, providerID, info }`, com `info = { spend,
   limit, series }`, ou `{ providers: [] }` sem nenhuma resposta ainda. Não
   existe chave configurável nem rota de management.
-- **GUI** (`src/gui.tsx`): calcula métricas e histórico a partir de
+- **GUI** (Psychoscript, entrada `src/gui/init.ts`): calcula métricas e histórico a partir de
   `session.server.data` e desenha o gauge/gráfico em SVG, sem biblioteca de
   charts. As métricas usam **dois recortes**:
   - leitura (tok/s, turno atual, reasoning, histórico e totais da sessão): união
@@ -279,46 +279,46 @@ mas não limpa o store; apenas desligar a observabilidade limpa.
 
 ```text
 index.ts                 # servidor: hooks de contexto/resposta + RPC
-src/
+src/server/              # código do servidor — consumido pelo Bun como TypeScript
+  contract.ts            # contrato RPC + schemas Effect (tipos servidor ↔ GUI)
+  rpc.ts                 # handlers RPC
+  runtime.ts             # store/scheduler/observability globais
   capture.ts             # store em memória + dedupe/LRU
   prompt.ts              # classificação do system prompt (puro)
-  rpc.ts                 # handlers RPC
   scheduler.ts           # fila adiada e coalescida da captura
   observability.ts       # interruptor em memória + ctx.storage
-  runtime.ts             # store/scheduler/observability globais
-  metrics.ts             # turnos, tok/s, durações, reasoning, tools, totais
-  history.ts             # ring buffer, escala, paths do gráfico (puro)
-  cost.ts                # janela de dias, série acumulada, projeção, corte (puro)
-  format.ts              # duração, tokens, taxa, bytes
   gateway.ts             # gasto da chave no gateway LiteLLM (só servidor)
   spend-store.ts         # persistência throttled da série no ctx.storage
-  gui.tsx                # entrada ./gui-experimental
-  gui/
-    contract.ts          # RPC compartilhada
-    setup.tsx            # painel de duas abas + comandos + menu
-    stats.tsx            # aba Estatísticas
-    prompt.tsx           # aba System prompt
-    observability.ts     # estado compartilhado do interruptor
-    gauge.tsx            # gauge SVG
-    chart.tsx            # gráfico de linha SVG
-    context-chart.tsx    # crescimento do contexto + checkpoints
-    cost-chart.tsx       # série real da chave + projeção + limite
-    cost-settings.ts     # provider selecionado persistido (global)
-    header.tsx           # faixa do cabeçalho
-    i18n.ts              # PT-BR + EN-US (fallback EN-US)
-test/                    # bun test das funções puras
+  metrics.ts · history.ts · live-rate.ts · cost.ts · format.ts   # módulos puros
+src/gui/                 # fontes TypeScript da GUI — o esbuild as compila (o
+                         # loader não as vê: ficam fora da pasta do psychoscript)
+  init.ts                # entrada ./gui-experimental → defineWindow
+  stats-body.ts          # aba Estatísticas
+  prompt-view.ts         # aba System prompt
+  charts.ts              # gauge e gráficos (SVG + canvas)
+  live-store.ts          # sampler de tok/s ao vivo
+  rpc.ts · settings.ts · format.ts
+  pure.js                # bundle commitado dos módulos puros (a GUI o requisita)
+  types.d.ts             # declarações ambientes do contrato
+  tsconfig.json          # config do typecheck:gui
+  package.json           # { "type": "commonjs" }
+gui/                     # pasta do psychoscript — o loader só vê isto
+  plugin.toml            # manifest (contract 1.22, entry dist/init.js)
+  dist/init.js           # bundle CJS gerado (gitignored) — o único JS carregado
+  locales/br.json        # PT-BR
+  locales/en.json        # EN-US (fallback)
+test/                    # bun test das funções puras + comportamento da GUI
 ```
 
 ## Desenvolvimento
 
 ```bash
 npm install --legacy-peer-deps
-npm run typecheck          # servidor (index.ts + src/**/*.ts)
-npm run typecheck:gui      # GUI (tsconfig.gui.json)
-npm run gui:build          # dist/gui-experimental.cjs
-npm run gui:watch          # rebuild contínuo
+npm run typecheck          # servidor (index.ts + src/server/**/*.ts)
+npm run typecheck:gui      # GUI (src/gui/tsconfig.json)
+npm run gui:build          # esbuild → gui/dist/init.js
 bun test test
 ```
 
-O `dist/` é ignorado pelo git; o `setup.sh` do `opencode-tools` compila o bundle
-em cada máquina.
+O `gui/dist/` é ignorado pelo git; o `setup.sh` do `opencode-tools` compila o
+bundle em cada máquina.

@@ -4,8 +4,8 @@
 
 import { describe, expect, test } from "bun:test";
 
-import { createCaptureStore, hashPrompt } from "../src/capture";
-import type { CaptureInput } from "../src/prompt";
+import { createCaptureStore, hashPrompt } from "../src/server/capture";
+import type { CaptureInput } from "../src/server/prompt";
 
 let clock = 1000;
 const now = () => clock;

@@ -24,8 +24,8 @@ import {
   reuseToolCalls,
   stepMetrics,
   toolCallFromPart,
-} from "../src/metrics";
-import type { ToolCall } from "../src/metrics";
+} from "../src/server/metrics";
+import type { ToolCall } from "../src/server/metrics";
 
 type AssistantInput = {
   id?: string;

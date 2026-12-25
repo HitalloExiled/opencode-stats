@@ -13,7 +13,7 @@
  * This module only reads data; it never runs on the GUI bundle.
  */
 
-import type { PromptCapture, PromptGroup, PromptPart, PromptSource } from "./gui/contract.js";
+import type { PromptCapture, PromptGroup, PromptPart, PromptSource } from "./contract.js";
 
 export type SystemPartLike = {
   type: "text";

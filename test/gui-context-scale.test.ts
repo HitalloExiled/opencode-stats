@@ -27,7 +27,7 @@ for (const key of Object.keys(req0.cache)) {
 mock.module("@opencode/ui", () => stubUi);
 
 const req = createRequire(import.meta.url);
-const charts = req("../gui/charts.ts") as {
+const charts = req("../src/gui/charts.ts") as {
     contextSvg: (opts: Record<string, unknown>) => string;
 };
 

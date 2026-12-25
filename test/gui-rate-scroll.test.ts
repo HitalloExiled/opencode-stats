@@ -26,11 +26,20 @@ const stubUi = {
     pill: (p: unknown) => ({ kind: "pill", p }),
     button: (p: unknown) => ({ kind: "button", p }),
 };
+// Fresh charts instance: the surface slots are module-level state and this test
+// pins the FIRST surface creation (creates === 1). A sibling gui test may have
+// loaded charts.ts already (the require cache is shared across files), so drop
+// it from the cache first — the same isolation gui-context-scale /
+// gui-svg-shapes use. Without it the slot can pre-exist and creates stays 0.
+const req0 = createRequire(import.meta.url);
+for (const key of Object.keys(req0.cache)) {
+    if (key.endsWith("gui/charts.ts")) delete req0.cache[key];
+}
 mock.module("@opencode/ui", () => stubUi);
 
 const req = createRequire(import.meta.url);
 
-const charts = req("../gui/charts.ts") as {
+const charts = req("../src/gui/charts.ts") as {
     rateModel: (args: unknown) => { w: number; pw: number };
     rateRaster: (buf: Uint8Array, w: number, h: number, g: unknown, dark: boolean) => void;
     rateSurfaceNode: (images: unknown, args: unknown) => unknown;

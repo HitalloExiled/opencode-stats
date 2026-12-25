@@ -27,7 +27,7 @@ import {
   type CompactionCheckpoint,
   type ContextSample,
   type RateSample,
-} from "../src/history";
+} from "../src/server/history";
 
 const sample = (t: number, value: number, kind: RateSample["kind"] = "live"): RateSample => ({
   t,

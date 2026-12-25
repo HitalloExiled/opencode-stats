@@ -10,7 +10,7 @@ import {
   firstLineLabel,
   instructionEntries,
   type SystemPartLike,
-} from "../src/prompt";
+} from "../src/server/prompt";
 
 const instructions = (entries: Array<{ key: string; text: string }>): SystemPartLike => ({
   type: "text",

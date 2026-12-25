@@ -5,7 +5,7 @@
 
 import { describe, expect, test } from "bun:test";
 
-import { createSpendCapture, SPEND_SERIES_MAX } from "../src/gateway";
+import { createSpendCapture, SPEND_SERIES_MAX } from "../src/server/gateway";
 
 describe("spend capture", () => {
   const headers = (values: Record<string, string>) => new Headers(values);

@@ -6,8 +6,8 @@
 import { describe, expect, test } from "bun:test";
 import type { Schema } from "effect";
 
-import { createSpendCapture } from "../src/gateway";
-import { createSpendStore, type SpendStorage } from "../src/spend-store";
+import { createSpendCapture } from "../src/server/gateway";
+import { createSpendStore, type SpendStorage } from "../src/server/spend-store";
 
 const headers = (spend: number, budget?: number) =>
   new Headers({
