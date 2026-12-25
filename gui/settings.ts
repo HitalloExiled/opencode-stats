@@ -13,35 +13,35 @@
 // the IIFE keeps top-level names file-local for tsc and `module.exports` for
 // the host.
 (function () {
-    const { CONTEXT_WINDOW_DEFAULT, CONTEXT_WINDOW_SIZES } = require("./pure").history;
+    const { CONTEXT_WINDOW_DEFAULT, CONTEXT_WINDOW_SIZES } = (require("./pure") as PureExports).history;
 
     const RANGES = ["1m", "3m", "5m"];
     const DEFAULT_RANGE = "5m";
 
     /**
      * Build the settings handles for the window.
-     * @param {any} ctx window context
+     * @param ctx window context
      */
-    function createSettings(ctx: any) {
+    function createSettings(ctx: WindowContext): SettingsHandle {
         const { Store } = ctx.services;
-        const viewStore = Store.Value("view-settings", { range: DEFAULT_RANGE, contextWindow: CONTEXT_WINDOW_DEFAULT });
-        const costStore = Store.Value("cost-settings", { selected: null });
+        const viewStore = Store.Value<ViewSettings>("view-settings", { range: DEFAULT_RANGE, contextWindow: CONTEXT_WINDOW_DEFAULT });
+        const costStore = Store.Value<CostSettings>("cost-settings", { selected: null });
 
         // Another window's Set arrives through Changed: ask for a redraw so the
         // panels pick the new selection up.
-        const sig = ctx.CreateSignal();
+        const sig = ctx.CreateSignal<[]>();
         viewStore.Changed.Connect(() => sig.Fire());
         costStore.Changed.Connect(() => sig.Fire());
 
         /** A stored range that no longer exists keeps the default. */
-        function rangeOf(value: any): string {
-            const range = value?.range;
+        function rangeOf(value: ViewSettings): string {
+            const range = value.range;
             return RANGES.includes(range) ? range : DEFAULT_RANGE;
         }
 
         /** A window size that no longer exists in the selector keeps the default. */
-        function contextWindowOf(value: any): number {
-            const size = value?.contextWindow;
+        function contextWindowOf(value: ViewSettings): number {
+            const size = value.contextWindow;
             return CONTEXT_WINDOW_SIZES.includes(size) ? size : CONTEXT_WINDOW_DEFAULT;
         }
 
@@ -52,8 +52,8 @@
             contextWindow: () => contextWindowOf(viewStore.Get()),
             setContextWindow: (size: number) => viewStore.Set({ range: rangeOf(viewStore.Get()), contextWindow: size }),
             selected: () => {
-                const value = costStore.Get();
-                return typeof value?.selected === "string" && value.selected.length > 0 ? value.selected : null;
+                const selected = costStore.Get().selected;
+                return typeof selected === "string" && selected.length > 0 ? selected : null;
             },
             select: (providerID: string) => costStore.Set({ selected: providerID }),
             version: () => `${viewStore.Version()}:${costStore.Version()}`,
