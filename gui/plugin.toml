@@ -1,7 +1,7 @@
 #:schema ../node_modules/@opencode/plugin/gui-experimental/plugin.schema.json
 id = "stats"
 name = "Statistics"
-version = "0.1.0"
+version = "2.0.0"
 contract = "1.22"
 # The GUI is TypeScript (src/gui/*.ts) bundled to CommonJS by esbuild into gui/dist/
 # (gitignored); `entry` is relative to this folder, so it points at dist/init.js.

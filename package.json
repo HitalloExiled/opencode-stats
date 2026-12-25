@@ -1,6 +1,6 @@
 {
   "name": "opencode-stats",
-  "version": "0.1.0",
+  "version": "2.0.0",
   "private": true,
   "type": "module",
   "description": "Statistics and system-prompt viewer plugin for OpenCode: tok/s gauge, rate history, turn/session metrics and the composed system prompt, over a Psychoscript side-panel GUI (./gui-experimental).",
