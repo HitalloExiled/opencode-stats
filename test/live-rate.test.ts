@@ -6,7 +6,7 @@
 import { describe, expect, test } from "bun:test";
 import type { SessionMessageAssistant } from "@opencode/client";
 
-import { LiveRateTracker } from "../src/live-rate";
+import { LiveRateTracker } from "../src/server/live-rate";
 
 const assistant = (input: {
   id?: string;

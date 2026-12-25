@@ -10,8 +10,8 @@
 
 import { describe, expect, test } from "bun:test";
 
-import { history, liveRate } from "../gui/pure";
-import { sampleLiveState } from "../gui/live-store";
+import { history, liveRate } from "../src/gui/pure";
+import { sampleLiveState } from "../src/gui/live-store";
 
 const { LiveRateTracker } = liveRate;
 const { createRingBuffer } = history;

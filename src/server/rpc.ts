@@ -16,7 +16,7 @@ import {
   type GatewayView,
   type ObservabilityStatus,
   type PromptResult,
-} from "./gui/contract.js";
+} from "./contract.js";
 import type { StatsRuntime } from "./runtime.js";
 
 function status(runtime: StatsRuntime, appVersion: string): ObservabilityStatus {

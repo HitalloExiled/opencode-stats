@@ -4,14 +4,14 @@
 
 import { describe, expect, test } from "bun:test";
 
-import { createCaptureStore } from "../src/capture";
-import { createSpendCapture } from "../src/gateway";
-import type { GatewayView } from "../src/gui/contract";
-import { createObservability, type ObservabilityStorage } from "../src/observability";
-import type { CaptureInput } from "../src/prompt";
-import { createRpcHandlers } from "../src/rpc";
-import { RUNTIME_VERSION, type StatsRuntime } from "../src/runtime";
-import { createCaptureScheduler } from "../src/scheduler";
+import { createCaptureStore } from "../src/server/capture";
+import { createSpendCapture } from "../src/server/gateway";
+import type { GatewayView } from "../src/server/contract";
+import { createObservability, type ObservabilityStorage } from "../src/server/observability";
+import type { CaptureInput } from "../src/server/prompt";
+import { createRpcHandlers } from "../src/server/rpc";
+import { RUNTIME_VERSION, type StatsRuntime } from "../src/server/runtime";
+import { createCaptureScheduler } from "../src/server/scheduler";
 
 const input = (sessionID: string, text: string): CaptureInput => ({
   sessionID,

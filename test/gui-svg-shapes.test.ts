@@ -32,7 +32,7 @@ for (const key of Object.keys(req0.cache)) {
 mock.module("@opencode/ui", () => stubUi);
 
 const req = createRequire(import.meta.url);
-const charts = req("../gui/charts.ts") as {
+const charts = req("../src/gui/charts.ts") as {
     svgToShapes: (svg: string, dark?: boolean) => Array<Record<string, unknown>>;
     chartCanvas: (images: unknown, svg: string, w: number, h: number, fallback: unknown, dark?: boolean) => unknown;
     mix: (a: string, b: string, pct: number) => string;
